@@ -1,0 +1,2 @@
+/** Bounded synchronous transport shared by the classic JS and Vapor clients. */
+export type Exchange = (input : string) => string

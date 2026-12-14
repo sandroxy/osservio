@@ -1,0 +1,4 @@
+{
+  "minSdkVersion": 23,
+  "dependencies": ["androidx.core:core:1.17.0"]
+}

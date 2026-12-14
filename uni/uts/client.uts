@@ -1,0 +1,162 @@
+import { exchange } from '@/uni_modules/Sandrox-Osservio'
+
+// Explicit primitive observations for Vapor. Keep the actual Uni task in the caller.
+export class Observation {
+  token : string
+  session : string
+  constructor(token : string, session : string) {
+    this.token = token
+    this.session = session
+  }
+}
+
+export class Osservio {
+  private lease : string = ''
+  private sequence : number = 0
+  private keys : string[] = []
+  private windowStart : number = 0
+  private count : number = 0
+  private disposed : boolean = false
+
+  private call(op : string, fields : UTSJSONObject) : UTSJSONObject {
+    if (this.disposed) return { code: 'closed' }
+    fields['v'] = '1'
+    fields['op'] = op
+    fields['lease'] = this.lease
+    const input = JSON.stringify(fields)
+    if (input.length > 32768) return { code: 'tooLarge' }
+    const response = JSON.parseObject(exchange(input))
+    if (response == null) return { code: 'invalidReply' }
+    return response
+  }
+
+  initialize(owner : string, debug : boolean, baseline : boolean, durationMillis : number, keys : string[]) : UTSJSONObject {
+    if (this.lease.length > 0 || owner.length != 36 || keys.length > 32) return { code: 'invalid' }
+    for (let i = 0; i < keys.length; i++) {
+      if (keys[i].length > 128) return { code: 'tooLarge' }
+    }
+    const result = this.call('init', { mode: 'x', owner, debug, baseline, durationMillis, storageKeys: keys })
+    if (result.getString('code') == 'ok') {
+      this.lease = result.getString('lease') ?? ''
+      this.keys = keys.slice()
+    }
+    return result
+  }
+  status() : UTSJSONObject { return this.call('status', {}) }
+  presentation(action : string) : UTSJSONObject {
+    if (!['show', 'hide', 'expand', 'collapse'].includes(action)) return { code: 'invalid' }
+    return this.call(action, {})
+  }
+  setDebug(enabled : boolean) : UTSJSONObject { return this.call('debug', { enabled }) }
+  setBaseline(enabled : boolean) : UTSJSONObject { return this.call('baseline', { enabled }) }
+  recoverDiagnostics() : UTSJSONObject { return this.call('diagnostics', {}) }
+  dispose() : UTSJSONObject {
+    const result = this.call('dispose', {})
+    if (result.getString('code') == 'ok' || result.getString('code') == 'stale') this.disposed = true
+    return result
+  }
+
+  private record(op : string, fields : UTSJSONObject, handle : Observation | null) : UTSJSONObject {
+    const now = Date.now()
+    if (now < this.windowStart || now - this.windowStart >= 1000) {
+      this.windowStart = now
+      this.count = 0
+    }
+    this.count++
+    if (this.count > 200) return { code: 'rateLimited' }
+    const state = this.status()
+    if (state.getString('code') != 'ok') return state
+    const capture = state.getString('capture')
+    if (capture != 'detailed' && !(capture == 'baseline' && op == 'marker')) return { code: 'inactive' }
+    const session = state.getString('session')
+    if (session == null) return { code: 'invalidReply' }
+    if (handle != null) {
+      if (handle.session != session || handle.token.length != 36) return { code: 'stale' }
+      fields['token'] = handle.token
+    }
+    fields['session'] = session
+    const result = this.call(op, fields)
+    if (result.getString('token') != null) result['session'] = session
+    return result
+  }
+  handle(result : UTSJSONObject) : Observation | null {
+    const token = result.getString('token')
+    const session = result.getString('session')
+    if (result.getString('code') != 'recorded' || token == null || session == null) return null
+    return new Observation(token, session)
+  }
+  log(level : string, category : string, message : string, privateText : boolean, errorType : string | null, stack : string | null) : UTSJSONObject {
+    if (level.length > 12 || category.length > 128 || (!privateText && message.length > 4096)) return { code: 'tooLarge' }
+    this.sequence++
+    const fields : UTSJSONObject = { level, category, privateText, message: privateText ? '[private]' : message,
+      at: Date.now().toString(), sequence: this.sequence.toString() }
+    if (!privateText && errorType != null) {
+      if (errorType.length > 128 || (stack != null && stack.length > 4096)) return { code: 'tooLarge' }
+      fields['type'] = errorType
+      if (stack != null) fields['stack'] = stack
+    }
+    return this.record('log', fields, null)
+  }
+  marker(category : string, message : string, retain : boolean) : UTSJSONObject {
+    if (category.length > 128 || message.length > 1024) return { code: 'tooLarge' }
+    return this.record('marker', { category, message, retain }, null)
+  }
+  private validHeaders(headers : string[][]) : boolean {
+    if (headers.length > 32) return false
+    let size = 0
+    for (let i = 0; i < headers.length; i++) {
+      const pair = headers[i]
+      if (pair.length != 2 || pair[0].length > 128 || pair[1].length > 4096) return false
+      size += pair[0].length + pair[1].length
+    }
+    return size <= 8192
+  }
+  http(method : string, url : string, headers : string[][]) : UTSJSONObject {
+    if (method.length > 32 || url.length > 4096 || !this.validHeaders(headers)) return { code: 'invalid' }
+    return this.record('http', { method, url, headers }, null)
+  }
+  body(handle : Observation, direction : string, text : string) : UTSJSONObject {
+    if (direction.length > 8 || text.length > 8192) return { code: 'tooLarge' }
+    return this.record('body', { direction, text }, handle)
+  }
+  response(handle : Observation, statusCode : number, headers : string[][]) : UTSJSONObject {
+    if (!this.validHeaders(headers)) return { code: 'invalid' }
+    return this.record('response', { statusCode, headers }, handle)
+  }
+  finish(handle : Observation, state : string, requestComplete : boolean, responseComplete : boolean, failure : string | null) : UTSJSONObject {
+    if (state.length > 12 || (failure != null && failure.length > 16)) return { code: 'invalid' }
+    const fields : UTSJSONObject = { state, requestComplete, responseComplete }
+    if (failure != null) fields['failure'] = failure
+    return this.record('finish', fields, handle)
+  }
+  abandon(handle : Observation) : UTSJSONObject { return this.record('abandon', {}, handle) }
+  socket(url : string, headers : string[][]) : UTSJSONObject {
+    if (url.length > 4096 || !this.validHeaders(headers)) return { code: 'invalid' }
+    return this.record('socket', { url, headers }, null)
+  }
+  socketEvent(handle : Observation, kind : string, closeCode : number | null) : UTSJSONObject {
+    if (kind.length > 24) return { code: 'invalid' }
+    const fields : UTSJSONObject = { kind }
+    if (closeCode != null) fields['closeCode'] = closeCode
+    return this.record('socketEvent', fields, handle)
+  }
+  socketText(handle : Observation, direction : string, text : string) : UTSJSONObject {
+    if (direction.length > 8 || text.length > 8192) return { code: 'tooLarge' }
+    return this.record('socketMessage', { direction, text }, handle)
+  }
+  socketBinary(handle : Observation, direction : string, bytes : number) : UTSJSONObject {
+    if (direction.length > 8) return { code: 'invalid' }
+    return this.record('socketMessage', { direction, bytes }, handle)
+  }
+  storageRead() : UTSJSONObject {
+    const next = this.call('read', {})
+    const key = next.getString('key')
+    if (key != null && !this.keys.includes(key)) return { code: 'invalidReply' }
+    return next
+  }
+  storageValue(ticket : string, kind : string, text : string) : UTSJSONObject {
+    if (ticket.length != 36 || kind.length > 16) return { code: 'invalid' }
+    if (text.length > 8192) return this.call('value', { ticket, kind: 'tooLarge' })
+    return this.call('value', { ticket, kind, text })
+  }
+}
