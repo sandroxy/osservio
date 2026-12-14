@@ -4,7 +4,11 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Rect;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
+import android.view.PixelCopy;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -14,6 +18,8 @@ import android.widget.TextView;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import static org.junit.Assert.*;
@@ -117,7 +123,8 @@ public final class InspectorScrollInteractionTest {
             View row = list[0].getChildAt(0); Rect area = bounds(row);
             // Activity launch includes a system window transition, outside row feedback.
             Thread.sleep(800);
-            Bitmap baseline = capture(area);
+            awaitFrame(row);
+            Bitmap baseline = capture(host, row, area);
             try {
                 // A press can finish and navigate away before HWUI ever draws its ripple.
                 // Test the real row background; the SDK theme disables the ListView selector.
@@ -125,16 +132,17 @@ public final class InspectorScrollInteractionTest {
                     main(() -> { row.setPressed(true); row.setPressed(false); parent[0].setVisibility(hidden); });
                     Thread.sleep(200);
                     main(() -> parent[0].setVisibility(View.VISIBLE));
-                    assertNoPulse(baseline, area);
+                    assertNoPulse(host, row, baseline, area);
                     main(() -> assertSame(row, list[0].getChildAt(0)));
                 }
                 main(() -> { row.setPressed(true); row.setPressed(false); row.jumpDrawablesToCurrentState(); });
-                assertNoPulse(baseline, area);
+                assertNoPulse(host, row, baseline, area);
                 Rect touch = bounds(row); long down = SystemClock.uptimeMillis();
                 input(down, MotionEvent.ACTION_DOWN, touch.centerX(), touch.centerY());
                 Thread.sleep(200);
                 main(() -> { assertSame(row, list[0].getChildAt(0)); assertTrue("A real touch must press the visible row", row.isPressed()); });
-                Bitmap pressed = capture(area);
+                awaitFrame(row);
+                Bitmap pressed = capture(host, row, area);
                 try {
                     int changed = changedPixels(baseline, pressed, 2);
                     assertTrue("Normal held touches must still have visible feedback: " + changed, changed > baseline.getWidth() * baseline.getHeight() / 200);
@@ -144,22 +152,23 @@ public final class InspectorScrollInteractionTest {
                 await(() -> clicks[0] == 1);
                 Thread.sleep(200);
                 main(() -> parent[0].setVisibility(View.VISIBLE));
-                assertNoPulse(baseline, area);
+                assertNoPulse(host, row, baseline, area);
                 tap(row); await(() -> clicks[0] == 2);
                 main(() -> parent[0].setVisibility(View.VISIBLE));
-                assertNoPulse(baseline, area);
+                assertNoPulse(host, row, baseline, area);
                 main(() -> { row.setPressed(true); row.setPressed(false); host.container.removeView(parent[0]); });
                 Thread.sleep(200);
                 main(() -> host.container.addView(parent[0]));
-                assertNoPulse(baseline, area);
+                assertNoPulse(host, row, baseline, area);
             } finally { baseline.recycle(); }
         } finally { main(host::finish); }
     }
 
-    private static void assertNoPulse(Bitmap baseline, Rect area) throws Exception {
+    private static void assertNoPulse(InspectorMaterialTestActivity host, View row, Bitmap baseline, Rect area) throws Exception {
+        awaitFrame(row);
         for (int frame = 0; frame < 8; frame++) {
-            Thread.sleep(45);
-            Bitmap current = capture(area);
+            if (frame != 0) Thread.sleep(45);
+            Bitmap current = capture(host, row, area);
             try {
                 int changed = changedPixels(baseline, current, 8);
                 if (changed > baseline.getWidth() * baseline.getHeight() / 200) {
@@ -175,7 +184,39 @@ public final class InspectorScrollInteractionTest {
         java.io.File file = new java.io.File(InstrumentationRegistry.getInstrumentation().getTargetContext().getFilesDir(), name);
         try (java.io.FileOutputStream stream = new java.io.FileOutputStream(file)) { image.compress(Bitmap.CompressFormat.PNG, 100, stream); }
     }
-    private static Bitmap capture(Rect area) {
+    // Visibility changes precede the buffer swap. Waiting a fixed amount can
+    // sample the hidden parent, especially on a software-rendered emulator.
+    private static void awaitFrame(View row) throws Exception {
+        CountDownLatch presented = new CountDownLatch(1);
+        main(() -> {
+            assertTrue(row.isShown());
+            if (Build.VERSION.SDK_INT >= 29 && row.isHardwareAccelerated()) {
+                row.getViewTreeObserver().registerFrameCommitCallback(presented::countDown);
+            } else {
+                row.postOnAnimation(() -> row.postOnAnimation(presented::countDown));
+            }
+            row.invalidate();
+        });
+        assertTrue("Row frame not submitted", presented.await(4, TimeUnit.SECONDS));
+    }
+
+    private static Bitmap capture(InspectorMaterialTestActivity host, View row, Rect area) throws Exception {
+        if (Build.VERSION.SDK_INT >= 26) {
+            Bitmap image = Bitmap.createBitmap(area.width(), area.height(), Bitmap.Config.ARGB_8888);
+            CountDownLatch copied = new CountDownLatch(1);
+            int[] result = {-1};
+            main(() -> {
+                int[] point = new int[2];
+                row.getLocationInWindow(point);
+                Rect source = new Rect(area);
+                source.offsetTo(point[0], point[1]);
+                PixelCopy.request(host.getWindow(), source, image,
+                    code -> { result[0] = code; copied.countDown(); }, new Handler(Looper.getMainLooper()));
+            });
+            assertTrue("Row copy timed out", copied.await(4, TimeUnit.SECONDS));
+            assertEquals("Row copy failed", PixelCopy.SUCCESS, result[0]);
+            return image;
+        }
         Bitmap screen = InstrumentationRegistry.getInstrumentation().getUiAutomation().takeScreenshot();
         assertNotNull(screen);
         try { return Bitmap.createBitmap(screen, area.left, area.top, area.width(), area.height()); }
