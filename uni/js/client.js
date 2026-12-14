@@ -149,16 +149,20 @@ export function createOsservio(exchange, options) {
       }, false)
     },
     response(handle, statusCode, inputHeaders) {
+      if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 599) return reject('invalid')
       return terminal(handle, 'response', () => ({ statusCode, headers: headers(inputHeaders) }), false)
     },
     abandon(handle) { return terminal(handle, 'abandon', () => ({}), true) },
     finish(handle, state, requestComplete, responseComplete, failure) {
-      if (!outcomes.includes(state) || (state === 'failed' ? !failures.includes(failure) : failure !== undefined)) return reject('invalid')
+      if (!outcomes.includes(state) || typeof requestComplete !== 'boolean' || typeof responseComplete !== 'boolean' ||
+          (state === 'failed' ? !failures.includes(failure) : failure !== undefined)) return reject('invalid')
       return terminal(handle, 'finish', () => ({ state, requestComplete, responseComplete, failure }), true)
     },
     socket(url, inputHeaders) { return startNetwork('socket', url, inputHeaders) },
     socketEvent(handle, kind, closeCode) {
       if (!['opened', 'closed', 'failed', 'observationEnded'].includes(kind)) return reject('invalid')
+      if (closeCode !== undefined && (!['closed', 'failed'].includes(kind) ||
+          !Number.isInteger(closeCode) || closeCode < 1000 || closeCode > 4999)) return reject('invalid')
       return terminal(handle, 'socketEvent', () => ({ kind, closeCode }), kind !== 'opened')
     },
     socketMessage(handle, direction, data) {
@@ -173,7 +177,7 @@ export function createOsservio(exchange, options) {
     serviceStorage(read) {
       const next = send('read')
       if (next.code !== 'ok' || !next.key) return next
-      if (!keys.includes(next.key)) return drop('invalidReply')
+      if (!keys.includes(next.key) || typeof next.ticket !== 'string' || !id.test(next.ticket)) return drop('invalidReply')
       const reply = (kind, text) => send('value', { ticket: next.ticket, kind, text })
       try {
         const value = read(next.key)

@@ -117,3 +117,74 @@ test('reject invalid configuration, oversized fields, getters and overload befor
   assert.equal(client.status().lastDrop, 'rateLimited')
   assert.ok(events.filter(e => e.op === 'log').length <= 200)
 })
+
+test('a success callback with missing status ends observation without inventing a transport failure', () => {
+  const { client, events } = fixture()
+  const observed = observeUni(client, { request(options) { return options.success({ data: 'no status' }) } })
+  assert.equal(observed.request({ url: 'https://host.test', success() { return 'kept' } }), 'kept')
+  assert.equal(events.at(-1).op, 'abandon')
+  assert.equal(events.some(e => e.op === 'finish'), false)
+})
+
+test('upload and download keep task identity and separate cancellation from file content', () => {
+  const { client, events } = fixture()
+  const task = {}
+  const observed = observeUni(client, {
+    uploadFile(options) { options.fail({ errMsg: 'uploadFile:fail abort' }); return task },
+    downloadFile(options) { options.success({ statusCode: 200, tempFilePath: 'private-path' }); return task }
+  })
+  assert.equal(observed.uploadFile({ url: 'https://host.test/', filePath: 'private-path', fail() {} }), task)
+  assert.equal(events.at(-1).state, 'cancelled')
+  assert.equal(observed.downloadFile({ url: 'https://host.test/', success() {} }), task)
+  assert.equal(events.at(-1).state, 'completed')
+  assert.equal(events.at(-1).responseComplete, false)
+  assert.deepEqual(events.filter(e => e.op === 'http').map(e => e.method), ['POST', 'GET'])
+  assert.equal(JSON.stringify(events).includes('private-path'), false)
+})
+
+test('uninspectable inputs never block the host or suppress a caller exception', () => {
+  const { client, events } = fixture()
+  const proxy = new Proxy({}, { getOwnPropertyDescriptor() { throw Error('uninspectable') } })
+  const expected = Error('from caller')
+  let calls = 0
+  const observed = observeUni(client, { request(options) {
+    calls++
+    if (options !== proxy) options.success(proxy)
+    return 4
+  } })
+  assert.equal(observed.request(proxy), 4)
+  assert.throws(() => observed.request({ url: 'https://host.test/', success() { throw expected } }), e => e === expected)
+  assert.equal(events.at(-1).op, 'abandon')
+  assert.equal(calls, 2)
+  assert.equal(observed.inspectionErrors, 2)
+})
+
+test('reject non-primitive protocol fields before serialization', () => {
+  const { client } = fixture()
+  let calls = 0
+  const value = { toJSON() { calls++; return 200 } }
+  const http = client.http('POST', 'https://host.test/').handle
+  const socket = client.socket('wss://host.test/').handle
+  assert.equal(client.response(http, value).code, 'invalid')
+  assert.equal(client.finish(http, 'completed', value, true).code, 'invalid')
+  assert.equal(client.socketEvent(socket, 'closed', value).code, 'invalid')
+  assert.equal(calls, 0)
+})
+
+test('unobservable callbacks and socket metadata keep the original operation usable', () => {
+  const { client, events } = fixture()
+  const options = { url: 'https://host.test/', get success() { assert.fail('getter') } }
+  const task = { onOpen() {}, onMessage() {}, onError() {}, onClose(f) { this.close = f }, send() { return true } }
+  const observed = observeUni(client, {
+    request(input) { assert.equal(options, input); return 7 },
+    connectSocket() { return task }
+  })
+  assert.equal(observed.request(options), 7)
+  assert.equal(events.at(-1).op, 'abandon')
+  assert.equal(observed.connectSocket({ url: 'wss://host.test/' }), task)
+  assert.equal(observed.send(task, { get data() { assert.fail('getter') } }), true)
+  task.close({ code: 0 })
+  assert.equal(events.at(-1).kind, 'closed')
+  assert.equal(Object.hasOwn(events.at(-1), 'closeCode'), false)
+  assert.equal(observed.inspectionErrors, 2)
+})
