@@ -139,16 +139,13 @@ public final class InspectorScrollInteractionTest {
                 assertNoPulse(host, row, baseline, area);
                 Rect touch = bounds(row); long down = SystemClock.uptimeMillis();
                 input(down, MotionEvent.ACTION_DOWN, touch.centerX(), touch.centerY());
-                Thread.sleep(200);
-                main(() -> { assertSame(row, list[0].getChildAt(0)); assertTrue("A real touch must press the visible row", row.isPressed()); });
-                awaitFrame(row);
-                Bitmap pressed = capture(host, row, area);
                 try {
-                    int changed = changedPixels(baseline, pressed, 2);
-                    assertTrue("Normal held touches must still have visible feedback: " + changed, changed > baseline.getWidth() * baseline.getHeight() / 200);
+                    await(row::isPressed);
+                    main(() -> assertSame(row, list[0].getChildAt(0)));
+                    assertHeldFeedback(host, row, baseline, area);
+                } finally {
+                    input(down, MotionEvent.ACTION_UP, touch.centerX(), touch.centerY());
                 }
-                finally { pressed.recycle(); }
-                input(down, MotionEvent.ACTION_UP, touch.centerX(), touch.centerY());
                 await(() -> clicks[0] == 1);
                 Thread.sleep(200);
                 main(() -> parent[0].setVisibility(View.VISIBLE));
@@ -162,6 +159,27 @@ public final class InspectorScrollInteractionTest {
                 assertNoPulse(host, row, baseline, area);
             } finally { baseline.recycle(); }
         } finally { main(host::finish); }
+    }
+
+    private static void assertHeldFeedback(InspectorMaterialTestActivity host, View row, Bitmap baseline, Rect area) throws Exception {
+        // The pressed state precedes the start of the RenderThread ripple.
+        // A single committed buffer can still contain its transparent first frame.
+        int peak = 0;
+        for (int frame = 0; frame < 6; frame++) {
+            if (frame != 0) Thread.sleep(40);
+            awaitFrame(row);
+            main(() -> assertTrue("Released before measuring feedback", row.isPressed()));
+            Bitmap pressed = capture(host, row, area);
+            try {
+                peak = Math.max(peak, changedPixels(baseline, pressed, 2));
+                if (peak > baseline.getWidth() * baseline.getHeight() / 200) return;
+                if (frame == 5) {
+                    save(baseline, "feedback-before.png");
+                    save(pressed, "feedback-held.png");
+                }
+            } finally { pressed.recycle(); }
+        }
+        fail("Normal held touches must still have visible feedback, peak changed pixels=" + peak);
     }
 
     private static void assertNoPulse(InspectorMaterialTestActivity host, View row, Bitmap baseline, Rect area) throws Exception {
@@ -181,7 +199,7 @@ public final class InspectorScrollInteractionTest {
         }
     }
     private static void save(Bitmap image, String name) throws Exception {
-        java.io.File file = new java.io.File(InstrumentationRegistry.getInstrumentation().getTargetContext().getFilesDir(), name);
+        java.io.File file = new java.io.File(InstrumentationRegistry.getInstrumentation().getTargetContext().getExternalFilesDir(null), name);
         try (java.io.FileOutputStream stream = new java.io.FileOutputStream(file)) { image.compress(Bitmap.CompressFormat.PNG, 100, stream); }
     }
     // Visibility changes precede the buffer swap. Waiting a fixed amount can
