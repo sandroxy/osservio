@@ -24,6 +24,9 @@ def build(frameworks, resources, sdk, arch, legacy, classic_sdk, variant="debug"
     objects = [Path(item["name"]) for item in inputs if item["kind"] == "file"]
     if not objects or not all(obj.suffix == ".o" and product in obj.parents and obj.is_file() for obj in objects):
         raise ValueError("Unexpected SwiftPM object graph")
+    modules = {obj.parent.name for obj in objects}
+    if "OsservioUniZIPFoundation.build" not in modules or "ZIPFoundation.build" in modules:
+        raise ValueError("The Uni exporter must use an isolated ZIPFoundation module")
     bundle = frameworks / (NAME + ".framework")
     (bundle / "Headers").mkdir(parents=True, exist_ok=True)
     (bundle / "Modules").mkdir(exist_ok=True)

@@ -12,7 +12,9 @@ let package = Package(
             .product(name: "OsservioStore", package: "Osservio"),
             .product(name: "OsservioRuntime", package: "Osservio"),
             .product(name: "OsservioUI", package: "Osservio"),
-            .product(name: "OsservioExport", package: "Osservio"),
+            // DCloud also links ZIPFoundation. Give the exporter's Swift classes distinct runtime names.
+            .product(name: "OsservioExport", package: "Osservio",
+                     moduleAliases: ["ZIPFoundation": "OsservioUniZIPFoundation"]),
             .product(name: "OsservioCrash", package: "Osservio")
         ])
     ]
