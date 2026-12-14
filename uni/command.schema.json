@@ -3,7 +3,7 @@
   "title": "Osservio Uni client command, revision 1",
   "$comment": "Client output contract. Both readers also bound frame length, header totals and UTF-16 units. Session, token and lifecycle checks require live native state.",
   "type": "object",
-  "maxProperties": 16,
+  "maxProperties": 24,
   "required": ["v", "op", "lease"],
   "properties": {
     "v": { "const": "1" },
@@ -19,6 +19,35 @@
     "label": { "type": "string", "minLength": 1, "maxLength": 128 },
     "field": { "type": "string", "maxLength": 4096 },
     "text": { "type": "string", "maxLength": 8192 },
+    "context": {
+      "type": "array", "maxItems": 128,
+      "items": {
+        "type": "array", "minItems": 3, "maxItems": 3,
+        "prefixItems": [
+          { "type": "string", "maxLength": 128 },
+          { "enum": ["string", "number", "integer", "boolean", "null", "object", "array"] },
+          { "$ref": "#/$defs/field" }
+        ]
+      }
+    },
+    "offset": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,18})$" },
+    "timings": {
+      "type": "array", "maxItems": 32,
+      "items": {
+        "type": "array", "minItems": 3, "maxItems": 3,
+        "prefixItems": [
+          { "enum": ["dns", "connect", "tls", "request", "requestHeaders", "requestBody", "waiting", "response", "responseHeaders", "responseBody"] },
+          { "$ref": "#/$defs/offset" }, { "anyOf": [{ "$ref": "#/$defs/offset" }, { "const": "" }] }
+        ]
+      }
+    },
+    "failure": { "enum": ["unknown", "transport", "connection", "timeout", "tls"] },
+    "error": {
+      "properties": {
+        "type": { "$ref": "#/$defs/label" }, "domain": { "$ref": "#/$defs/label" },
+        "errorCode": { "$ref": "#/$defs/label" }, "errorMessage": { "$ref": "#/$defs/field" }
+      }
+    },
     "headers": {
       "type": "array", "maxItems": 32,
       "items": {
@@ -46,13 +75,16 @@
         "debug": { "type": "boolean" },
         "baseline": { "type": "boolean" },
         "durationMillis": { "type": "integer", "minimum": 0, "maximum": 86400000 },
+        "bodyByteLimit": { "type": "integer", "minimum": 1, "maximum": 65536 },
+        "messageByteLimit": { "type": "integer", "minimum": 1, "maximum": 65536 },
+        "enhancedMaterials": { "type": "boolean" }, "floatingMaterial": { "type": "boolean" },
         "storageKeys": { "type": "array", "maxItems": 32, "uniqueItems": true, "items": { "$ref": "#/$defs/label" } }
       }
     },
-    { "properties": { "op": { "enum": ["status", "diagnostics", "show", "hide", "expand", "collapse", "read", "dispose"] } } },
+    { "properties": { "op": { "enum": ["status", "statistics", "diagnostics", "recoverSignals", "installSignals", "show", "hide", "expand", "collapse", "read", "dispose"] } } },
     {
       "required": ["enabled"],
-      "properties": { "op": { "enum": ["debug", "baseline"] }, "enabled": { "type": "boolean" } }
+      "properties": { "op": { "enum": ["debug", "baseline", "metricKit"] }, "enabled": { "type": "boolean" } }
     },
     {
       "required": ["ticket", "kind"],
@@ -76,21 +108,30 @@
         "message": { "$ref": "#/$defs/field" },
         "privateText": { "type": "boolean" },
         "type": { "$ref": "#/$defs/label" },
+        "domain": { "$ref": "#/$defs/label" }, "errorCode": { "$ref": "#/$defs/label" },
+        "file": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "function": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "line": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "context": { "$ref": "#/$defs/context" },
         "stack": { "$ref": "#/$defs/field" },
         "at": { "type": "string", "pattern": "^[0-9]{1,16}$" },
         "sequence": { "type": "string", "pattern": "^[1-9][0-9]{0,18}$" }
       },
-      "dependentRequired": { "stack": ["type"] },
+      "dependentRequired": { "stack": ["type"], "domain": ["type"], "errorCode": ["type"], "function": ["file"], "line": ["file"] },
       "if": { "properties": { "privateText": { "const": true } } },
-      "then": { "properties": { "message": { "const": "[private]" }, "type": false, "stack": false } }
+      "then": { "properties": { "message": { "const": "[private]" }, "type": false, "stack": false,
+        "domain": false, "errorCode": false, "file": false, "context": false } }
     },
     {
       "$ref": "#/$defs/observation",
       "required": ["category", "message", "retain"],
       "properties": {
         "op": { "const": "marker" }, "category": { "$ref": "#/$defs/label" },
-        "message": { "type": "string", "maxLength": 1024 }, "retain": { "type": "boolean" }
-      }
+        "message": { "type": "string", "maxLength": 1024 }, "retain": { "type": "boolean" },
+        "privateText": { "type": "boolean" }
+      },
+      "if": { "required": ["privateText"], "properties": { "privateText": { "const": true } } },
+      "then": { "properties": { "message": { "const": "[private]" } } }
     },
     {
       "$ref": "#/$defs/observation",
@@ -114,6 +155,7 @@
       "$ref": "#/$defs/continuation",
       "required": ["statusCode", "headers"],
       "properties": {
+        "responseURL": { "$ref": "#/$defs/field" },
         "op": { "const": "response" }, "statusCode": { "type": "integer", "minimum": 100, "maximum": 599 },
         "headers": { "$ref": "#/$defs/headers" }
       }
@@ -122,20 +164,62 @@
       "$ref": "#/$defs/continuation",
       "required": ["state", "requestComplete", "responseComplete"],
       "properties": {
-        "op": { "const": "finish" }, "state": { "enum": ["completed", "failed", "cancelled"] },
+        "op": { "const": "finish" }, "state": { "enum": ["completed", "failed", "cancelled", "closedEarly"] },
+        "phases": { "$ref": "#/$defs/timings" },
+        "protocolName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "cache": { "enum": ["unknown", "network", "local", "validated", "serverPush"] },
+        "connectionReused": { "type": "boolean" }, "limited": { "type": "boolean" },
         "requestComplete": { "type": "boolean" }, "responseComplete": { "type": "boolean" }
       },
-      "if": { "properties": { "state": { "const": "failed" } } },
-      "then": { "required": ["failure"], "properties": { "failure": { "enum": ["unknown", "transport", "connection", "timeout", "tls"] } } }
+      "dependentRequired": { "protocolName": ["phases"], "cache": ["phases"], "connectionReused": ["phases"], "limited": ["phases"] },
+      "allOf": [
+        {
+          "if": { "properties": { "state": { "const": "failed" } } },
+          "then": { "required": ["failure"], "properties": { "failure": { "$ref": "#/$defs/failure" } } }
+        },
+        {
+          "if": { "properties": { "state": { "enum": ["failed", "cancelled"] } } },
+          "then": { "$ref": "#/$defs/error" }
+        }
+      ]
     },
     {
       "$ref": "#/$defs/continuation",
       "required": ["kind"],
       "properties": {
-        "op": { "const": "socketEvent" }, "kind": { "enum": ["opened", "closed", "failed", "observationEnded"] }
+        "op": { "const": "socketEvent" },
+        "kind": { "enum": ["opened", "closeRequested", "closing", "closed", "failed", "cancelRequested", "cancelled", "observationEnded", "observationLimited"] },
+        "headers": { "$ref": "#/$defs/headers" }
       },
-      "if": { "properties": { "kind": { "enum": ["closed", "failed"] } } },
-      "then": { "properties": { "closeCode": { "type": "integer", "minimum": 1000, "maximum": 4999 } } }
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "enum": ["closeRequested", "closing", "closed", "failed", "cancelRequested", "cancelled"] } } },
+          "then": { "properties": { "closeCode": { "type": "integer", "minimum": 1000, "maximum": 4999 }, "reason": { "$ref": "#/$defs/field" } } }
+        },
+        {
+          "if": { "properties": { "kind": { "enum": ["opened", "failed"] } } },
+          "then": { "properties": { "statusCode": { "type": "integer", "minimum": 100, "maximum": 599 } } },
+          "else": { "properties": { "headers": { "maxItems": 0 } } }
+        },
+        {
+          "if": { "properties": { "kind": { "enum": ["failed", "cancelled"] } } },
+          "then": { "$ref": "#/$defs/error" }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "failed" } } },
+          "then": { "properties": { "failure": { "$ref": "#/$defs/failure" } } }
+        }
+      ]
+    },
+    {
+      "$ref": "#/$defs/continuation",
+      "required": ["messageId", "outcome"],
+      "properties": {
+        "op": { "const": "socketResult" }, "messageId": { "$ref": "#/$defs/id" },
+        "outcome": { "enum": ["sent", "failed", "unobserved"] }
+      },
+      "if": { "properties": { "outcome": { "const": "failed" } } },
+      "then": { "$ref": "#/$defs/error", "required": ["failure"], "properties": { "failure": { "$ref": "#/$defs/failure" } } }
     },
     {
       "$ref": "#/$defs/continuation",
@@ -144,6 +228,9 @@
         "op": { "const": "socketMessage" }, "direction": { "enum": ["incoming", "outgoing"] },
         "text": { "$ref": "#/$defs/text" }, "bytes": { "type": "integer", "minimum": 0, "maximum": 2147483647 }
       },
+      "if": { "properties": { "direction": { "const": "incoming" } } },
+      "then": { "properties": { "outcome": { "const": "received" } } },
+      "else": { "properties": { "outcome": { "enum": ["submitted", "queued", "sent", "rejected", "failed"] } } },
       "oneOf": [{ "required": ["text"] }, { "required": ["bytes"] }]
     }
   ]

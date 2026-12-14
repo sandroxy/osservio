@@ -31,7 +31,7 @@ def build(frameworks, resources, sdk, arch, legacy, classic_sdk, variant="debug"
     (bundle / "Modules/module.modulemap").write_text('framework module OsservioBridge { umbrella header "OsservioBridge.h" export * }\n')
     flags = ["-target", target, "-isysroot", sdkroot]
     link = ["xcrun", "--sdk", sdk, "swiftc", "-sdk", sdkroot, "-target", target, "-emit-library",
-            "-module-name", NAME, "-lsqlite3", "-lz", "-Xlinker", "-install_name",
+            "-module-name", NAME, "-lsqlite3", "-lz", "-lc++", "-Xlinker", "-install_name",
             "-Xlinker", "@rpath/OsservioBridge.framework/OsservioBridge", "-o", bundle / NAME]
     if legacy:
         headers = classic_sdk / "SDK/inc"

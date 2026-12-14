@@ -1,3 +1,5 @@
+import { logContext, errorFields, httpMetrics } from './evidence.js'
+
 // One owner per native process. Only primitive, policy-processed observations cross this port.
 const levels = ['debug', 'info', 'warning', 'error']
 const modes = ['legacy', 'uts', 'x']
@@ -5,17 +7,20 @@ const limits = { frame: 32768, value: 8192, header: 4096, headers: 32, perSecond
 const reject = code => ({ code })
 const isText = (v, limit) => typeof v === 'string' && v.length <= limit && !/[\ud800-\udbff](?![\udc00-\udfff])|(?:^|[^\ud800-\udbff])[\udc00-\udfff]/.test(v)
 const id = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const outcomes = ['completed', 'cancelled', 'failed']
+const outcomes = ['completed', 'cancelled', 'failed', 'closedEarly']
 const failures = ['unknown', 'transport', 'connection', 'timeout', 'tls']
 
 // A field may be omitted by returning null. Never stringify arbitrary runtime objects.
 export function createOsservio(exchange, options) {
   const { owner, mode, debug = false, baseline = false, durationMillis = 0, storageKeys = [],
+    bodyByteLimit = 16384, messageByteLimit = 4096, enhancedMaterials = true, floatingMaterial,
     processField = (_, value) => value } = options
   if (typeof exchange !== 'function' || typeof processField !== 'function' ||
       typeof owner !== 'string' || !id.test(owner) || !modes.includes(mode) ||
       typeof debug !== 'boolean' || typeof baseline !== 'boolean' ||
       !Number.isInteger(durationMillis) || durationMillis < 0 || durationMillis > 86400000 ||
+      ![bodyByteLimit, messageByteLimit].every(v => Number.isInteger(v) && v >= 1 && v <= 65536) ||
+      typeof enhancedMaterials !== 'boolean' || (floatingMaterial !== undefined && typeof floatingMaterial !== 'boolean') ||
       !Array.isArray(storageKeys) || storageKeys.length > 32 ||
       !storageKeys.every(k => isText(k, 128) && k.length) || new Set(storageKeys).size !== storageKeys.length) {
     throw new TypeError('Invalid Osservio configuration')
@@ -32,15 +37,16 @@ export function createOsservio(exchange, options) {
     if (closed) return reject('closed')
     try {
       const text = JSON.stringify({ v: '1', op, lease, ...data })
-      if (text.length > limits.frame) return drop('tooLarge')
+      if (text.length > limits.frame) return reject('tooLarge')
       const response = exchange(text)
-      if (typeof response !== 'string' || response.length > 4096) return drop('invalidReply')
+      if (typeof response !== 'string' || response.length > 4096) return reject('invalidReply')
       const result = JSON.parse(response)
-      if (!result || typeof result.code !== 'string') return drop('invalidReply')
+      if (!result || typeof result.code !== 'string') return reject('invalidReply')
       return result
-    } catch { return drop('transportError') }
+    } catch { return reject('transportError') }
   }
-  const init = send('init', { owner, mode, debug, baseline, durationMillis, storageKeys: keys })
+  const init = send('init', { owner, mode, debug, baseline, durationMillis, storageKeys: keys,
+    bodyByteLimit, messageByteLimit, enhancedMaterials, floatingMaterial })
   if (init.code !== 'ok' || !id.test(init.lease)) throw new Error('Osservio init: ' + init.code)
   lease = init.lease
   function status() {
@@ -57,17 +63,33 @@ export function createOsservio(exchange, options) {
   function headers(input) {
     const result = []
     if (input == null) return result
-    if (typeof input !== 'object' || Array.isArray(input)) throw new TypeError('headers')
+    if (typeof input !== 'object') throw new TypeError('headers')
     let bytes = 0, seen = 0
-    for (const name in input) {
-      if (++seen > limits.headers) throw new RangeError('headers')
-      const descriptor = Object.getOwnPropertyDescriptor(input, name)
-      if (!descriptor || !('value' in descriptor) || !isText(name, 128)) throw new TypeError('header')
-      const value = field('header.' + name.toLowerCase(), descriptor.value, limits.header)
-      if (value === undefined) continue
+    function read(source, key) {
+      const descriptor = Object.getOwnPropertyDescriptor(source, key)
+      if (!descriptor || !('value' in descriptor)) throw new TypeError('header')
+      return descriptor.value
+    }
+    function append(name, raw) {
+      if (!isText(name, 128) || !name) throw new TypeError('header')
+      const value = field('header.' + name.toLowerCase(), raw, limits.header)
+      if (value === undefined) return
       bytes += name.length + value.length
       if (bytes > limits.value) throw new RangeError('headers')
       result.push([name, value])
+    }
+    if (Array.isArray(input)) {
+      if (input.length > limits.headers) throw new RangeError('headers')
+      for (let i = 0; i < input.length; i++) {
+        const row = read(input, i)
+        if (!Array.isArray(row) || row.length !== 2) throw new TypeError('header')
+        append(read(row, 0), read(row, 1))
+      }
+    } else {
+      for (const name in input) {
+        if (++seen > limits.headers) throw new RangeError('headers')
+        append(name, read(input, name))
+      }
     }
     return result
   }
@@ -87,6 +109,7 @@ export function createOsservio(exchange, options) {
       if (!data) return drop('omitted')
       const result = send(op, { ...data, session: state.session, ...(token ? { token: pending.get(token) } : {}) })
       if (result.code !== 'recorded') return drop(result.code)
+      if (op === 'socketMessage' && !id.test(result.messageId)) return drop('invalidReply')
       if (op === 'http' || op === 'socket') {
         if (!id.test(result.token)) return drop('invalidReply')
         const handle = Object.freeze({ session: state.session, kind: op })
@@ -99,7 +122,7 @@ export function createOsservio(exchange, options) {
   function terminal(handle, op, make, done) {
     if (!pending.has(handle)) return reject('stale')
     const result = observe(op, make, handle)
-    if (done && result.code !== 'busy') pending.delete(handle)
+    if (done && !['busy', 'invalid', 'tooLarge', 'omitted'].includes(result.code)) pending.delete(handle)
     return result
   }
   function startNetwork(op, url, inputHeaders, method) {
@@ -116,25 +139,27 @@ export function createOsservio(exchange, options) {
     setDebug(enabled) { return typeof enabled === 'boolean' ? send('debug', { enabled }) : reject('invalid') },
     setBaseline(enabled) { return typeof enabled === 'boolean' ? send('baseline', { enabled }) : reject('invalid') },
     recoverDiagnostics() { return send('diagnostics') },
-    log(level, category, message, error = null, privateText = false) {
+    statistics() { return send('statistics') },
+    setMetricKit(enabled) { return typeof enabled === 'boolean' ? send('metricKit', { enabled }) : reject('invalid') },
+    recoverSignals() { return send('recoverSignals') },
+    installSignalRecorder() { return send('installSignals') },
+    log(level, category, message, error = null, privateText = false, details = null) {
       return observe('log', () => {
         if (!levels.includes(level) || typeof privateText !== 'boolean') throw new TypeError('log')
         const label = field('category', category, 128)
         const text = privateText ? '[private]' : field('message', message, 4096)
         if (!label || text === undefined) return null
         const data = { level, category: label, message: text, privateText, at: String(Date.now()), sequence: String(++sequence) }
-        if (error && !privateText) {
-          data.type = field('error.type', error.type, 128)
-          if (data.type && error.stack != null) data.stack = field('error.stack', error.stack, 4096)
-        }
-        return data
+        if (privateText) return data
+        return { ...data, ...errorFields(error, field, true), ...logContext(details, field) }
       })
     },
-    marker(category, message, retain = false) {
+    marker(category, message, retain = false, privateText = false) {
       return observe('marker', () => {
+        if (typeof retain !== 'boolean' || typeof privateText !== 'boolean') throw new TypeError('marker')
         const label = field('category', category, 128)
-        const text = field('message', message, 1024)
-        return label && text !== undefined && typeof retain === 'boolean' ? { category: label, message: text, retain } : null
+        const text = privateText ? '[private]' : field('message', message, 1024)
+        return label && text !== undefined ? { category: label, message: text, retain, privateText } : null
       }, null, true)
     },
     http(method, url, inputHeaders) {
@@ -148,30 +173,50 @@ export function createOsservio(exchange, options) {
         return text === undefined ? null : { direction, text }
       }, false)
     },
-    response(handle, statusCode, inputHeaders) {
+    response(handle, statusCode, inputHeaders, responseURL) {
       if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 599) return reject('invalid')
-      return terminal(handle, 'response', () => ({ statusCode, headers: headers(inputHeaders) }), false)
+      return terminal(handle, 'response', () => ({ statusCode, headers: headers(inputHeaders),
+        responseURL: responseURL === undefined ? undefined : field('responseURL', responseURL, 4096) }), false)
     },
     abandon(handle) { return terminal(handle, 'abandon', () => ({}), true) },
-    finish(handle, state, requestComplete, responseComplete, failure) {
+    finish(handle, state, requestComplete, responseComplete, failure, details = {}) {
       if (!outcomes.includes(state) || typeof requestComplete !== 'boolean' || typeof responseComplete !== 'boolean' ||
           (state === 'failed' ? !failures.includes(failure) : failure !== undefined)) return reject('invalid')
-      return terminal(handle, 'finish', () => ({ state, requestComplete, responseComplete, failure }), true)
+      if (details?.error != null && !['failed', 'cancelled'].includes(state)) return reject('invalid')
+      return terminal(handle, 'finish', () => ({ state, requestComplete, responseComplete, failure,
+        ...httpMetrics(details.metrics, field), ...errorFields(details.error, field) }), true)
     },
     socket(url, inputHeaders) { return startNetwork('socket', url, inputHeaders) },
-    socketEvent(handle, kind, closeCode) {
-      if (!['opened', 'closed', 'failed', 'observationEnded'].includes(kind)) return reject('invalid')
-      if (closeCode !== undefined && (!['closed', 'failed'].includes(kind) ||
+    socketEvent(handle, kind, closeCode, details = {}) {
+      if (!['opened', 'closeRequested', 'closing', 'closed', 'failed', 'cancelRequested', 'cancelled',
+        'observationEnded', 'observationLimited'].includes(kind)) return reject('invalid')
+      if (closeCode !== undefined && (!['closeRequested', 'closing', 'closed', 'failed', 'cancelRequested', 'cancelled'].includes(kind) ||
           !Number.isInteger(closeCode) || closeCode < 1000 || closeCode > 4999)) return reject('invalid')
-      return terminal(handle, 'socketEvent', () => ({ kind, closeCode }), kind !== 'opened')
+      return terminal(handle, 'socketEvent', () => {
+        const { statusCode, failure, reason } = details
+        if (failure !== undefined && (kind !== 'failed' || !failures.includes(failure))) throw new TypeError('failure')
+        if (reason !== undefined && !['closeRequested', 'closing', 'closed', 'failed', 'cancelRequested', 'cancelled'].includes(kind)) throw new TypeError('reason')
+        if (details.error != null && !['failed', 'cancelled'].includes(kind)) throw new TypeError('error')
+        if (statusCode !== undefined && (!['opened', 'failed'].includes(kind) || !Number.isInteger(statusCode) || statusCode < 100 || statusCode > 599)) throw new TypeError('status')
+        return { kind, closeCode, statusCode, failure, headers: headers(details.headers),
+          reason: reason === undefined ? undefined : field('socket.reason', reason, 4096), ...errorFields(details.error, field) }
+      }, ['closed', 'failed', 'cancelRequested', 'cancelled', 'observationEnded'].includes(kind))
     },
-    socketMessage(handle, direction, data) {
-      if (!['incoming', 'outgoing'].includes(direction)) return reject('invalid')
+    socketMessage(handle, direction, data, outcome) {
+      if (!['incoming', 'outgoing'].includes(direction) ||
+          (outcome !== undefined && !(direction === 'incoming' ? ['received'] : ['submitted', 'queued', 'sent', 'rejected', 'failed']).includes(outcome))) {
+        return reject('invalid')
+      }
       return terminal(handle, 'socketMessage', () => {
-        if (data instanceof ArrayBuffer) return { direction, bytes: data.byteLength }
+        if (data instanceof ArrayBuffer) return { direction, outcome, bytes: data.byteLength }
         const text = field('socket.' + direction, data)
-        return text === undefined ? null : { direction, text }
+        return text === undefined ? null : { direction, outcome, text }
       }, false)
+    },
+    socketResult(handle, messageId, outcome, failure, error) {
+      if (typeof messageId !== 'string' || !id.test(messageId) || !['sent', 'failed', 'unobserved'].includes(outcome) ||
+          (outcome === 'failed' ? !failures.includes(failure) : failure !== undefined || error != null)) return reject('invalid')
+      return terminal(handle, 'socketResult', () => ({ messageId, outcome, failure, ...errorFields(error, field) }), false)
     },
     // Poll only while a storage domain is registered. The native worker waits for one selected key.
     serviceStorage(read) {

@@ -4,6 +4,7 @@ import OsservioCore
 final class NetworkObservations {
     let http: HTTPRecorder
     let socket: WebSocketRecorder
+    private var pending: [(id: UUID, connection: String)] = []
     private var session: String?
     private var requests: [String: HTTPExchangeToken] = [:]
     private var connections: [String: WebSocketToken] = [:]
@@ -16,12 +17,14 @@ final class NetworkObservations {
         for token in connections.values { _ = socket.lifecycle(token, kind: .observationEnded) }
         requests.removeAll()
         connections.removeAll()
+        pending.removeAll()
     }
     func apply(_ input: Command) throws -> String {
         let id = try input.text("session")
         if session != id {
             requests.removeAll()
             connections.removeAll()
+            pending.removeAll()
             session = id
         }
         if input.op == "http" || input.op == "socket" {
@@ -43,7 +46,7 @@ final class NetworkObservations {
             return reply(result.result, ["token": token.connectionID])
         }
         let key = try input.text("token")
-        if input.op == "socketMessage" || input.op == "socketEvent" { return try handleSocket(input, key) }
+        if input.op == "socketResult" || input.op == "socketMessage" || input.op == "socketEvent" { return try handleSocket(input, key) }
         guard let token = requests[key] else { return reply("stale") }
         switch input.op {
         case "body":
@@ -52,36 +55,90 @@ final class NetworkObservations {
                 data.prefix($0)
             })
         case "response":
-            return try reply(http.receiveResponse(token, statusCode: input.number("statusCode"), headers: input.headers(), bodyIsDecoded: true))
+            return try reply(http.receiveResponse(token, statusCode: input.number("statusCode"), headers: input.headers(), bodyIsDecoded: true, url: input.optional("responseURL")))
         case "finish", "abandon":
             let result: HTTPRecordResult
             if input.op == "abandon" { result = http.stopObserving(token) }
             else {
                 result = try http.finish(token, state: input.choice("state"),
                     failure: input.has("failure") ? input.choice("failure") : nil,
-                    requestComplete: input.flag("requestComplete"), responseComplete: input.flag("responseComplete"))
+                    requestComplete: input.flag("requestComplete"), responseComplete: input.flag("responseComplete"),
+                    metrics: metrics(input), error: error(input))
             }
-            if result != .busy { requests.removeValue(forKey: key) }
+            if result != .busy && result != .invalid { requests.removeValue(forKey: key) }
             return reply(result)
         default: throw InputFailure.invalid
         }
     }
+    private func error(_ input: Command) throws -> (() throws -> NetworkErrorInput?)? {
+        let domain = try input.optional("domain"), code = try input.optional("errorCode")
+        let type = try input.optional("type"), message = try input.optional("errorMessage")
+        if domain == nil && code == nil && type == nil && message == nil { return nil }
+        return { NetworkErrorInput(domain: domain, code: code, type: type, message: message) }
+    }
+    private func metrics(_ input: Command) throws -> HTTPMetrics? {
+        guard input.has("phases") else {
+            guard !["protocolName", "cache", "connectionReused", "limited"].contains(where: input.has) else {
+                throw InputFailure.invalid
+            }
+            return nil
+        }
+        func offset(_ value: String) throws -> Int64 {
+            guard let n = Int64(value), n >= 0, String(n) == value else { throw InputFailure.invalid }
+            return n
+        }
+        let phases = try input.rows("phases").map { row in
+            guard let phase = HTTPPhase(rawValue: row[0]) else { throw InputFailure.invalid }
+            return try HTTPPhaseTiming(phase: phase, startMillis: offset(row[1]),
+                endMillis: row[2].isEmpty ? nil : offset(row[2]))
+        }
+        return try HTTPMetrics(phases: phases, protocolName: input.optional("protocolName"),
+            cache: input.has("cache") ? input.choice("cache") : .unknown,
+            connectionReused: input.has("connectionReused") ? input.flag("connectionReused") : nil,
+            limited: input.has("limited") ? input.flag("limited") : false)
+    }
     private func handleSocket(_ input: Command, _ key: String) throws -> String {
         guard let token = connections[key] else { return reply("stale") }
+        var failure: WebSocketFailure? = input.has("failure") ? try input.choice("failure") : nil
         if input.op == "socketEvent" {
             let kind: WebSocketKind = try input.choice("kind")
-            guard [.opened, .closed, .failed, .observationEnded].contains(kind) else { throw InputFailure.invalid }
-            let result = try socket.lifecycle(token, kind: kind,
-                closeCode: input.has("closeCode") ? input.number("closeCode") : nil, failure: kind == .failed ? .unknown : nil)
-            if kind != .opened && result != .busy { connections.removeValue(forKey: key) }
+            if kind == .failed && failure == nil { failure = .unknown }
+            let reason: ((Int) throws -> Data?)?
+            if let value = try input.optional("reason") {
+                reason = { limit in Data(value.utf8.prefix(limit)) }
+            } else { reason = nil }
+            let result = try socket.lifecycle(token, kind: kind, headers: input.has("headers") ? input.headers() : [],
+                statusCode: input.has("statusCode") ? input.number("statusCode") : nil,
+                closeCode: input.has("closeCode") ? input.number("closeCode") : nil,
+                failure: failure, error: error(input), closeReason: reason)
+            if [.closed, .failed, .cancelled, .cancelRequested, .observationEnded].contains(kind),
+               result != .busy, result != .invalid {
+                connections.removeValue(forKey: key)
+                pending.removeAll { $0.connection == key }
+            }
+            return reply(result)
+        }
+        if input.op == "socketResult" {
+            guard let id = UUID(uuidString: try input.text("messageId")) else { throw InputFailure.invalid }
+            guard let i = pending.firstIndex(where: { $0.id == id && $0.connection == key }) else { return reply("stale") }
+            let result = try socket.sendResult(token, messageID: id, outcome: input.choice("outcome"),
+                failure: failure, error: error(input))
+            if result != .busy && result != .invalid { pending.remove(at: i) }
             return reply(result)
         }
         let direction: WebSocketDirection = try input.choice("direction")
-        let outcome: WebSocketMessageOutcome = direction == .incoming ? .received : .submitted
+        let outcome: WebSocketMessageOutcome = input.has("outcome") ? try input.choice("outcome") :
+            (direction == .incoming ? .received : .submitted)
         guard input.has("bytes") != input.has("text") else { throw InputFailure.invalid }
-        if input.has("bytes") {
-            return try reply(socket.binary(token, direction: direction, outcome: outcome, byteCount: Int64(input.number("bytes"))))
+        let id = UUID()
+        let result = input.has("bytes")
+            ? try socket.binary(token, direction: direction, outcome: outcome, byteCount: Int64(input.number("bytes")), messageID: id)
+            : try socket.text(token, direction: direction, outcome: outcome, value: input.text("text"), messageID: id)
+        guard result == .recorded else { return reply(result) }
+        if outcome == .submitted || outcome == .queued {
+            if pending.count == 128 { pending.removeFirst() }
+            pending.append((id, key))
         }
-        return try reply(socket.text(token, direction: direction, outcome: outcome, value: input.text("text")))
+        return reply(result, ["messageId": id.uuidString])
     }
 }

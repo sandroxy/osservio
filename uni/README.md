@@ -42,7 +42,7 @@ const observed = observeUni(client, uni)
 const task = observed.request({ url: endpoint, success: onSuccess, fail: onFailure })
 ```
 
-在宿主已有的回调、Promise 或任务对象上继续处理业务。通过 `observed.request`、`uploadFile`、`downloadFile` 和 `connectSocket` 发起需要观察的操作。使用 `observed.send(task, options)` 观察发送提交。直接使用原始方法的调用不会被全局拦截。接收消息需要 SocketTask 的独立监听接口。发送提交不证明对端收到。HTTP 503 保留为响应。仅明确的取消、超时回调能证明相应结果。解析过的对象、文件路径和流不作为原始正文。
+在宿主已有的回调、Promise 或任务对象上继续处理业务。通过 `observed.request`、`uploadFile`、`downloadFile` 和 `connectSocket` 发起需要观察的操作。使用 `observed.send(task, options)` 观察发送提交和可用的结果回调，用 `observed.close(task, options)` 观察关闭请求。直接使用原始方法的调用不会被全局拦截。接收消息需要 SocketTask 的独立监听接口。发送提交不证明对端收到。HTTP 503 保留为响应。仅明确的取消、超时回调能证明相应结果。解析过的对象、文件路径和流不作为原始正文。
 
 成功回调没有有效状态码时只结束观察。读取选项或回调参数遇到访问器、代理异常等限制时，观察器放弃相应观察，保留业务调用。可通过 `observed.inspectionErrors` 查看这类检查异常的累计次数。使用 `client.status()` 查看客户端丢弃次数及最近原因。每秒最多提交 200 个观测动作，同时最多保留 64 个网络句柄。每帧最多 32,768 个 UTF-16 代码单元，正文单次最多 8,192 个。达到上限时检查返回码，避免把部分数据标记成完整正文。
 
@@ -70,3 +70,20 @@ if (init.getString('code') == 'ok') {
 - 日志和错误需要显式调用。私密日志只传递 `[private]`。JS 可通过同步 `processField(name, value)` 转换或返回 `null` 省略字段。Vapor 调用方在提交前执行同样的策略。详见[数据策略](../doc/data-policy.md)。网络观察按原生宿主来源记录，选择一个观测层以免重复。没有原生网络阶段、原始字节或调用栈时，不推断这些信息。
 - 默认不登记存储。显式登记最多 32 个键。需要读值时，由宿主维护短周期服务，例如每 350 毫秒调用 `client.serviceStorage(read)`。只在收到请求时按精确键读取。读函数返回字符串、数字、布尔值或表示缺失的 `undefined`，读取失败应抛错。Vapor 用 `storageRead()` 获取键及票据，用 `storageValue(ticket, kind, text)` 回复。原生读值工作线程最多等待两秒。停止服务时取消定时器。
 - `recoverDiagnostics()` 显式请求系统已提供的诊断历史。不会自动安装致命信号处理器，不能用模拟器运行证明真机故障恢复。暂不支持 Web、小程序或其他运行时。
+
+## 补充观测和原生外观
+
+初始化可设置 `bodyByteLimit`、`messageByteLimit`、`enhancedMaterials` 和仅限 Android 的 `floatingMaterial`。Vapor 在键列表后按此顺序传入，最后一项可留空。两个字节上限分别默认为 16384 和 4096，范围均为 1 至 65536。两项材质开关默认开启。三种模式都直接呈现原生面板，控件取样与悬浮球取样相互独立。Android 13 起在硬件加速且原生条件允许时使用光学材质。悬浮球下方有 WebView、SurfaceView 或 TextureView 等不可取样内容时，原生入口会使用普通外观。iOS 使用当前系统可用的原生材质，传入 Android 专属选项会返回 `unsupported`。
+
+```js
+client.log('error', 'checkout', 'retry', { type: 'RequestError', domain: 'demo', code: '-1' },
+  false, { file: 'checkout.js', function: 'submit', line: 12,
+    context: [['', 'integer', '9223372036854775807'], ['item', 'object', '1'], ['active', 'boolean', 'true']] })
+client.marker('checkout', 'sensitive', true, true)
+```
+
+- JS 的最后一个日志参数和 Vapor 的 `LogContext` 接受相同的上下文行。Vapor 使用 `functionName`、`domain` 和 `errorCode`。每行为名称、类型、文本值。顶层空名表示位置参数，其他名称为属性，`uni.` 前缀保留。按先序排列，`object` 和 `array` 后跟指定个数的直接子项，对象子项必须有名称，数组子项必须为空名。`integer` 使用十进制有符号 64 位整数，另支持 `string`、`number`、`boolean` 和空值文本为 `''` 的 `null`。最多 128 行、8 层嵌套、共 8192 个 UTF-16 代码单元。私密日志省略上下文和错误，私密标记只传占位正文，分类仍然可见。
+- `response` 的第四个参数可传最终 URL。JS 的 `finish` 第六个参数为 `{ metrics, error }`，Vapor 将两项分开传入。阶段使用毫秒偏移字符串，例如 `[['dns','0','12'],['connect','12','']]`，空结束时间表示未观察到。由宿主提交实际可用的阶段、协议、缓存和连接复用信息，框架没有提供时留空。JS 头字段可传对象或有序二元数组。
+- 在 `socketEvent` 第四个参数中传入握手响应头、状态码、关闭原因或故障详情。提交或排队的消息返回 `messageId`，仅在同一连接中用 `socketResult(handle, messageId, outcome, failure, error)` 回填 `sent`、`failed` 或 `unobserved`。最多关联最近 128 个待定结果。详见[命令约定](command.schema.json)。
+- `statistics()` 返回各来源的原生操作计数，十进制字符串保留精度。不要和客户端的丢弃数相加。通过 `status().recovery` 区分等待、完成和来源失败，检查实际保存数与限制。
+- iOS 14 起可用 `setMetricKit(true)` 订阅后续诊断，传入 `false` 或释放客户端停止订阅。iOS 宿主须先评估已有崩溃处理器与进程级影响，才可显式调用 `installSignalRecorder()`。安装成功后进程内持续生效，释放客户端不会卸载处理器。后续启动用 `recoverSignals()` 单独读取已保存的报告，检查 `status()` 的 `signalRecorder`、`signalRecovery`、`metricKit` 和 `delivery`。Android 对这三个 Apple 专属操作返回 `unsupported`。

@@ -23,17 +23,24 @@ public final class OsservioUni: NSObject {
                 let baseline = try event.flag("baseline"), debug = try event.flag("debug")
                 guard let owner = UUID(uuidString: try event.text("owner")), ["legacy", "uts", "x"].contains(mode),
                       try event.text("lease").isEmpty, duration <= 86400000 else { throw InputFailure.invalid }
+                if event.has("floatingMaterial") { return reply("unsupported") }
+                let bodyLimit = event.has("bodyByteLimit") ? try event.number("bodyByteLimit") : 16384
+                let messageLimit = event.has("messageByteLimit") ? try event.number("messageByteLimit") : 4096
+                let materials = event.has("enhancedMaterials") ? try event.flag("enhancedMaterials") : true
+                guard (1...65536).contains(bodyLimit), (1...65536).contains(messageLimit) else { throw InputFailure.invalid }
                 let binding: Binding
                 if let current = active {
                     guard current.owner == owner else { return reply("ownerConflict") }
-                    guard current.mode == mode, current.duration == duration, current.reads.keys == keys else {
+                    guard current.mode == mode, current.duration == duration, current.reads.keys == keys,
+                          current.bodyLimit == bodyLimit, current.messageLimit == messageLimit, current.materials == materials else {
                         return reply("configurationConflict")
                     }
                     current.network.reset()
                     current.reads.cancel()
                     binding = current
                 } else {
-                    binding = try Binding(owner: owner, mode: mode, keys: keys, duration: duration, baseline: baseline, debug: debug)
+                    binding = try Binding(owner: owner, mode: mode, keys: keys, duration: duration, baseline: baseline, debug: debug,
+                        bodyLimit: bodyLimit, messageLimit: messageLimit, materials: materials)
                     active = binding
                     DispatchQueue.main.async { binding.start() }
                 }
@@ -46,6 +53,7 @@ public final class OsservioUni: NSObject {
                 active = nil
                 binding.reads.cancel()
                 binding.storage?.close()
+                binding.apple.close()
                 binding.recovery.close()
                 binding.provider.close()
                 DispatchQueue.main.async { binding.close() }
@@ -74,6 +82,11 @@ private final class Binding: @unchecked Sendable {
     let owner: UUID
     let mode: String
     let duration: Int
+    let bodyLimit: Int
+    let messageLimit: Int
+    let materials: Bool
+    let apple: AppleDiagnostics
+    private var receipt: [String: Any] = ["state": "idle"]
     var lease = ""
     let capture: CaptureController
     let network: NetworkObservations
@@ -98,7 +111,11 @@ private final class Binding: @unchecked Sendable {
     @MainActor private var paths: NetworkPathSignals?
     @MainActor private weak var host: UIWindow?
 
-    init(owner: UUID, mode: String, keys: [String], duration: Int, baseline: Bool, debug: Bool) throws {
+    init(owner: UUID, mode: String, keys: [String], duration: Int, baseline: Bool, debug: Bool,
+         bodyLimit: Int, messageLimit: Int, materials: Bool) throws {
+        self.bodyLimit = bodyLimit
+        self.messageLimit = messageLimit
+        self.materials = materials
         self.owner = owner
         self.mode = mode
         self.duration = duration
@@ -109,8 +126,8 @@ private final class Binding: @unchecked Sendable {
         requests = try MemoryHTTPStore(recordLimit: 100, textByteLimit: 65536, bodyByteLimit: 32768)
         sockets = try MemoryWebSocketStore(recordLimit: 200, textByteLimit: 65536, payloadByteLimit: 16384)
         network = try NetworkObservations(
-            http: HTTPRecorder(sink: requests, captureController: capture, privacy: HTTPPrivacyPolicy()),
-            socket: WebSocketRecorder(sink: sockets, captureController: capture, privacy: WebSocketPrivacyPolicy()))
+            http: HTTPRecorder(sink: requests, captureController: capture, privacy: HTTPPrivacyPolicy(bodyByteLimit: bodyLimit)),
+            socket: WebSocketRecorder(sink: sockets, captureController: capture, privacy: WebSocketPrivacyPolicy(messageByteLimit: messageLimit)))
         reads = StorageReads(keys: keys)
         storage = keys.isEmpty ? nil : try KeyValueInspection(owner: owner, registrations: [
             .init(domain: .init(id: "uni", name: "Uni", backend: "uni.getStorage", scope: "Registered keys"), source: reads)
@@ -123,6 +140,7 @@ private final class Binding: @unchecked Sendable {
         exporter = try IncidentFileExporter(directory: caches.appendingPathComponent(account + "/Exports"))
         markers = try BreadcrumbRecorder(sink: history, captureController: capture)
         recovery = SystemDiagnosticRecovery(captureController: capture, archive: incidents)
+        apple = AppleDiagnostics(directory: support.appendingPathComponent(account + "/Signals"), recovery: recovery, capture: capture)
     }
 
     @MainActor func start() {
@@ -137,6 +155,7 @@ private final class Binding: @unchecked Sendable {
             environment: environment, breadcrumbRecorder: markers, breadcrumbHistory: history, breadcrumbArchive: history,
             incidentArchive: incidents, incidentExporter: exporter, keyValueInspection: storage)
         view.recentFilterOwner = owner
+        view.enhancedMaterialsEnabled = materials
         return view
     }
     @MainActor func present(_ action: String) {
@@ -180,14 +199,20 @@ private final class Binding: @unchecked Sendable {
         case "baseline": return try reply(capture.setBaselineEnabled(event.flag("enabled")) ? "ok" : "busy")
         case "read": return reads.next()
         case "value": return try reads.accept(event)
+        case "statistics": return CaptureReport.counters(capture.statistics.snapshot())
+        case "metricKit": return try apple.subscribe(event.flag("enabled"))
+        case "installSignals": return apple.request(install: true)
+        case "recoverSignals": return apple.request(install: false)
         case "diagnostics":
             statusLock.lock()
             guard diagnostics != "pending" else { statusLock.unlock(); return reply("busy") }
             diagnostics = "pending"
+            receipt = ["state": "pending"]
             statusLock.unlock()
             recovery.recover(from: provider) { [weak self] outcome in
                 guard let self else { return }
                 self.statusLock.lock(); defer { self.statusLock.unlock() }
+                self.receipt = CaptureReport.recovery(outcome)
                 switch outcome {
                 case .success(let receipt): self.diagnostics = "saved:" + String(receipt.savedCount)
                 case .failure(let error): self.diagnostics = "failed:" + String(describing: error)
@@ -200,27 +225,28 @@ private final class Binding: @unchecked Sendable {
         if event.op == "status" {
             statusLock.lock(); defer { statusLock.unlock() }
             var info: [String: Any] = ["capture": status.mode.rawValue, "baseline": status.baselineEnabled,
-                "remainingMillis": status.remainingMillis, "lastPresentation": presentation, "diagnostics": diagnostics]
+                "remainingMillis": status.remainingMillis, "lastPresentation": presentation, "diagnostics": diagnostics, "recovery": receipt, "mode": mode]
+            info.merge(apple.status()) { old, _ in old }
             if let session = status.sessionID { info["session"] = session }
             return reply("ok", info)
         }
         guard let session = status.sessionID, status.debugEnabled || event.op == "marker" else { return reply("inactive") }
         guard session == (try event.text("session")) else { return reply("stale") }
         if event.op == "marker" {
-            return try reply(markers.record(.hostMarker, label: event.text("category"), message: .publicText(event.text("message")),
+            let hidden = event.has("privateText") ? try event.flag("privateText") : false
+            let message = try event.text("message")
+            guard !hidden || message == "[private]" else { throw InputFailure.invalid }
+            return try reply(markers.record(.hostMarker, label: event.text("category"), message: hidden ? .privateText(message) : .publicText(message),
                 retention: event.flag("retain") ? .restartRelevant : .memoryOnly))
         }
         if event.op == "log" {
             let hidden = try event.flag("privateText"), text = try event.text("message")
             let at = try event.text("at"), sequence = try event.text("sequence")
-            guard !hidden || (text == "[private]" && !event.has("type") && !event.has("stack")),
+            guard !hidden || (text == "[private]" && !["type","stack","domain","errorCode","context","file","function","line"].contains(where: event.has)),
                   (1...16).contains(at.utf8.count), (1...19).contains(sequence.utf8.count), sequence.first != "0",
                   (at + sequence).utf8.allSatisfy({ (48...57).contains($0) }) else { throw InputFailure.invalid }
-            let error = event.has("type") ? try LogError(type: event.text("type"), message: text,
-                stackTrace: event.has("stack") ? event.text("stack") : nil) : nil
-            let details: LogDetails? = hidden ? nil : .publicValues(attributes: [
-                LogField("uni.mode", .string(mode)), LogField("uni.at", .string(at)),
-                LogField("uni.sequence", .string(sequence))], error: error)
+            var context = try LogContext(event)
+            let details = hidden ? nil : try context.details(event, mode: mode, message: text)
             return try reply(log.record(event.choice("level"), category: event.text("category"),
                 message: hidden ? .privateText(text) : .publicText(text), details: details))
         }

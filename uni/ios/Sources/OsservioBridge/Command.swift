@@ -3,7 +3,7 @@ import OsservioCore
 
 enum InputFailure: Error { case invalid, unavailable }
 
-/// Only a flat command and bounded header pairs cross this boundary.
+/// Only scalars and bounded header, context and timing rows cross this boundary.
 struct Command {
     private let values: [String: Any]
     let op: String
@@ -11,18 +11,40 @@ struct Command {
     init(_ input: String) throws {
         guard input.utf16.prefix(32769).count <= 32768,
               let object = try JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: Any],
-              object.count <= 16, object["v"] as? String == "1", let op = object["op"] as? String else {
+              object.count <= 24, object["v"] as? String == "1", let op = object["op"] as? String else {
             throw InputFailure.invalid
         }
+        let allowed = try Self.fields(for: op)
         for (key, value) in object {
+            guard key == "v" || key == "op" || key == "lease" || allowed.contains(key) else { throw InputFailure.invalid }
             if let text = value as? String {
                 guard text.utf16.count <= 8192 else { throw InputFailure.invalid }
-            } else if !(value is NSNumber) && key != "headers" && key != "storageKeys" {
+            } else if !(value is NSNumber) && !["headers", "storageKeys", "context", "phases"].contains(key) {
                 throw InputFailure.invalid
             }
         }
         self.values = object
         self.op = op
+    }
+    private static func fields(for op: String) throws -> Set<String> {
+        switch op {
+        case "init": return ["mode", "owner", "debug", "baseline", "durationMillis", "storageKeys", "bodyByteLimit", "messageByteLimit", "enhancedMaterials", "floatingMaterial"]
+        case "debug", "baseline", "metricKit": return ["enabled"]
+        case "value": return ["ticket", "kind", "text"]
+        case "log": return ["session", "level", "category", "message", "privateText", "type", "stack", "domain", "errorCode", "context", "file", "function", "line", "at", "sequence"]
+        case "marker": return ["session", "category", "message", "privateText", "retain"]
+        case "http": return ["session", "method", "url", "headers"]
+        case "socket": return ["session", "url", "headers"]
+        case "abandon": return ["session", "token"]
+        case "body": return ["session", "token", "direction", "text"]
+        case "response": return ["session", "token", "statusCode", "headers", "responseURL"]
+        case "finish": return ["session", "token", "state", "requestComplete", "responseComplete", "failure", "type", "domain", "errorCode", "errorMessage", "phases", "protocolName", "cache", "connectionReused", "limited"]
+        case "socketEvent": return ["session", "token", "kind", "closeCode", "statusCode", "headers", "failure", "type", "domain", "errorCode", "errorMessage", "reason"]
+        case "socketMessage": return ["session", "token", "direction", "text", "bytes", "outcome"]
+        case "socketResult": return ["session", "token", "messageId", "outcome", "failure", "type", "domain", "errorCode", "errorMessage"]
+        case "status", "statistics", "diagnostics", "recoverSignals", "installSignals", "show", "hide", "expand", "collapse", "read", "dispose": return []
+        default: throw InputFailure.invalid
+        }
     }
     func has(_ key: String) -> Bool { values[key] != nil }
     func text(_ key: String) throws -> String {
@@ -42,6 +64,18 @@ struct Command {
         guard let value = T(rawValue: try text(key)) else { throw InputFailure.invalid }
         return value
     }
+    func rows(_ key: String) throws -> [[String]] {
+        guard let rows = values[key] as? [[String]], rows.count <= (key == "context" ? 128 : 32) else { throw InputFailure.invalid }
+        var total = 0
+        for row in rows {
+            guard row.count == 3, row[0].utf16.count <= 128, row[1].utf16.count <= 32,
+                  row[2].utf16.count <= (key == "context" ? 4096 : 20) else { throw InputFailure.invalid }
+            total += row.reduce(0) { $0 + $1.utf16.count }
+            guard total <= 8192 else { throw InputFailure.invalid }
+        }
+        return rows
+    }
+    func optional(_ key: String) throws -> String? { has(key) ? try text(key) : nil }
     func headers() throws -> [HTTPHeader] {
         guard let pairs = values["headers"] as? [[String]], pairs.count <= 32 else { throw InputFailure.invalid }
         var total = 0

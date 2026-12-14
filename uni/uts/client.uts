@@ -10,6 +10,36 @@ export class Observation {
   }
 }
 
+// These types accept only host-authorized scalar fields and bounded rows.
+export type LogContext = {
+  context : string[][],
+  file : string | null,
+  functionName : string | null,
+  line : number | null,
+  domain : string | null,
+  errorCode : string | null
+}
+export type HTTPMetrics = {
+  phases : string[][],
+  protocolName : string | null,
+  cache : string,
+  connectionReused : boolean | null,
+  limited : boolean
+}
+export type NetworkError = {
+  type : string | null,
+  domain : string | null,
+  code : string | null,
+  message : string | null
+}
+export type SocketDetails = {
+  headers : string[][],
+  statusCode : number | null,
+  reason : string | null,
+  failure : string | null,
+  error : NetworkError | null
+}
+
 export class Osservio {
   private lease : string = ''
   private sequence : number = 0
@@ -17,6 +47,34 @@ export class Osservio {
   private windowStart : number = 0
   private count : number = 0
   private disposed : boolean = false
+  private dropped : number = 0
+  private lastDrop : string = ''
+
+  private drop(code : string) : UTSJSONObject {
+    this.dropped = Math.min(2147483647, this.dropped + 1)
+    this.lastDrop = code
+    return { code }
+  }
+  private validRows(rows : string[][], limit : number) : boolean {
+    if (rows.length > limit) return false
+    let size = 0
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]
+      if (row.length != 3 || row[0].length > 128 || row[1].length > 32 || row[2].length > 4096) return false
+      size += row[0].length + row[1].length + row[2].length
+    }
+    return size <= 8192
+  }
+  private addError(fields : UTSJSONObject, error : NetworkError | null) : boolean {
+    if (error == null) return true
+    if ((error.type ?? '').length > 128 || (error.domain ?? '').length > 128 ||
+      (error.code ?? '').length > 128 || (error.message ?? '').length > 4096) return false
+    if (error.type != null) fields['type'] = error.type
+    if (error.domain != null) fields['domain'] = error.domain
+    if (error.code != null) fields['errorCode'] = error.code
+    if (error.message != null) fields['errorMessage'] = error.message
+    return true
+  }
 
   private call(op : string, fields : UTSJSONObject) : UTSJSONObject {
     if (this.disposed) return { code: 'closed' }
@@ -25,24 +83,44 @@ export class Osservio {
     fields['lease'] = this.lease
     const input = JSON.stringify(fields)
     if (input.length > 32768) return { code: 'tooLarge' }
-    const response = JSON.parseObject(exchange(input))
-    if (response == null) return { code: 'invalidReply' }
-    return response
+    try {
+      const output = exchange(input)
+      if (output.length > 4096) return { code: 'invalidReply' }
+      const response = JSON.parseObject(output)
+      if (response == null || response.getString('code') == null) return { code: 'invalidReply' }
+      return response
+    } catch (e) { return { code: 'transportError' } }
   }
 
-  initialize(owner : string, debug : boolean, baseline : boolean, durationMillis : number, keys : string[]) : UTSJSONObject {
+  initialize(owner : string, debug : boolean, baseline : boolean, durationMillis : number, keys : string[],
+    bodyByteLimit : number = 16384, messageByteLimit : number = 4096, enhancedMaterials : boolean = true,
+    floatingMaterial : boolean | null = null) : UTSJSONObject {
     if (this.lease.length > 0 || owner.length != 36 || keys.length > 32) return { code: 'invalid' }
     for (let i = 0; i < keys.length; i++) {
       if (keys[i].length > 128) return { code: 'tooLarge' }
     }
-    const result = this.call('init', { mode: 'x', owner, debug, baseline, durationMillis, storageKeys: keys })
+    const fields : UTSJSONObject = { mode: 'x', owner, debug, baseline, durationMillis, storageKeys: keys,
+      bodyByteLimit, messageByteLimit, enhancedMaterials }
+    if (floatingMaterial != null) fields['floatingMaterial'] = floatingMaterial
+    const result = this.call('init', fields)
     if (result.getString('code') == 'ok') {
-      this.lease = result.getString('lease') ?? ''
+      const lease = result.getString('lease')
+      if (lease == null || lease.length != 36) return { code: 'invalidReply' }
+      this.lease = lease
       this.keys = keys.slice()
     }
     return result
   }
-  status() : UTSJSONObject { return this.call('status', {}) }
+  status() : UTSJSONObject {
+    const result = this.call('status', {})
+    result['dropped'] = this.dropped
+    result['lastDrop'] = this.lastDrop
+    return result
+  }
+  statistics() : UTSJSONObject { return this.call('statistics', {}) }
+  setMetricKit(enabled : boolean) : UTSJSONObject { return this.call('metricKit', { enabled }) }
+  recoverSignals() : UTSJSONObject { return this.call('recoverSignals', {}) }
+  installSignalRecorder() : UTSJSONObject { return this.call('installSignals', {}) }
   presentation(action : string) : UTSJSONObject {
     if (!['show', 'hide', 'expand', 'collapse'].includes(action)) return { code: 'invalid' }
     return this.call(action, {})
@@ -63,9 +141,9 @@ export class Osservio {
       this.count = 0
     }
     this.count++
-    if (this.count > 200) return { code: 'rateLimited' }
+    if (this.count > 200) return this.drop('rateLimited')
     const state = this.status()
-    if (state.getString('code') != 'ok') return state
+    if (state.getString('code') != 'ok') return this.drop(state.getString('code') ?? 'invalidReply')
     const capture = state.getString('capture')
     if (capture != 'detailed' && !(capture == 'baseline' && op == 'marker')) return { code: 'inactive' }
     const session = state.getString('session')
@@ -76,6 +154,7 @@ export class Osservio {
     }
     fields['session'] = session
     const result = this.call(op, fields)
+    if (result.getString('code') != 'recorded') return this.drop(result.getString('code') ?? 'invalidReply')
     if (result.getString('token') != null) result['session'] = session
     return result
   }
@@ -85,21 +164,33 @@ export class Osservio {
     if (result.getString('code') != 'recorded' || token == null || session == null) return null
     return new Observation(token, session)
   }
-  log(level : string, category : string, message : string, privateText : boolean, errorType : string | null, stack : string | null) : UTSJSONObject {
-    if (level.length > 12 || category.length > 128 || (!privateText && message.length > 4096)) return { code: 'tooLarge' }
+  log(level : string, category : string, message : string, privateText : boolean, errorType : string | null, stack : string | null,
+    details : LogContext | null = null) : UTSJSONObject {
+    if (level.length > 12 || category.length > 128 || (!privateText && message.length > 4096)) return this.drop('tooLarge')
     this.sequence++
     const fields : UTSJSONObject = { level, category, privateText, message: privateText ? '[private]' : message,
       at: Date.now().toString(), sequence: this.sequence.toString() }
     if (!privateText && errorType != null) {
-      if (errorType.length > 128 || (stack != null && stack.length > 4096)) return { code: 'tooLarge' }
+      if (errorType.length > 128 || (stack != null && stack.length > 4096)) return this.drop('tooLarge')
       fields['type'] = errorType
       if (stack != null) fields['stack'] = stack
     }
+    if (!privateText && details != null) {
+      if (!this.validRows(details.context, 128) || (details.file ?? '').length > 1024 ||
+        (details.functionName ?? '').length > 256 || (details.domain ?? '').length > 128 ||
+        (details.errorCode ?? '').length > 128) return this.drop('tooLarge')
+      fields['context'] = details.context
+      if (details.file != null) fields['file'] = details.file
+      if (details.functionName != null) fields['function'] = details.functionName
+      if (details.line != null) fields['line'] = details.line
+      if (details.domain != null) fields['domain'] = details.domain
+      if (details.errorCode != null) fields['errorCode'] = details.errorCode
+    }
     return this.record('log', fields, null)
   }
-  marker(category : string, message : string, retain : boolean) : UTSJSONObject {
-    if (category.length > 128 || message.length > 1024) return { code: 'tooLarge' }
-    return this.record('marker', { category, message, retain }, null)
+  marker(category : string, message : string, retain : boolean, privateText : boolean = false) : UTSJSONObject {
+    if (category.length > 128 || (!privateText && message.length > 1024)) return this.drop('tooLarge')
+    return this.record('marker', { category, message: privateText ? '[private]' : message, retain, privateText }, null)
   }
   private validHeaders(headers : string[][]) : boolean {
     if (headers.length > 32) return false
@@ -112,41 +203,73 @@ export class Osservio {
     return size <= 8192
   }
   http(method : string, url : string, headers : string[][]) : UTSJSONObject {
-    if (method.length > 32 || url.length > 4096 || !this.validHeaders(headers)) return { code: 'invalid' }
+    if (method.length > 32 || url.length > 4096 || !this.validHeaders(headers)) return this.drop('invalid')
     return this.record('http', { method, url, headers }, null)
   }
   body(handle : Observation, direction : string, text : string) : UTSJSONObject {
-    if (direction.length > 8 || text.length > 8192) return { code: 'tooLarge' }
+    if (direction.length > 8 || text.length > 8192) return this.drop('tooLarge')
     return this.record('body', { direction, text }, handle)
   }
-  response(handle : Observation, statusCode : number, headers : string[][]) : UTSJSONObject {
-    if (!this.validHeaders(headers)) return { code: 'invalid' }
-    return this.record('response', { statusCode, headers }, handle)
+  response(handle : Observation, statusCode : number, headers : string[][], responseURL : string | null = null) : UTSJSONObject {
+    if (!this.validHeaders(headers) || (responseURL ?? '').length > 4096) return this.drop('invalid')
+    const fields : UTSJSONObject = { statusCode, headers }
+    if (responseURL != null) fields['responseURL'] = responseURL
+    return this.record('response', fields, handle)
   }
-  finish(handle : Observation, state : string, requestComplete : boolean, responseComplete : boolean, failure : string | null) : UTSJSONObject {
-    if (state.length > 12 || (failure != null && failure.length > 16)) return { code: 'invalid' }
+  finish(handle : Observation, state : string, requestComplete : boolean, responseComplete : boolean,
+    failure : string | null, metrics : HTTPMetrics | null = null, error : NetworkError | null = null) : UTSJSONObject {
+    if (state.length > 12 || (failure != null && failure.length > 16)) return this.drop('invalid')
     const fields : UTSJSONObject = { state, requestComplete, responseComplete }
     if (failure != null) fields['failure'] = failure
+    if (metrics != null) {
+      if (!this.validRows(metrics.phases, 32) || metrics.cache.length > 16 || (metrics.protocolName ?? '').length > 32) return this.drop('invalid')
+      fields['phases'] = metrics.phases
+      fields['cache'] = metrics.cache
+      fields['limited'] = metrics.limited
+      if (metrics.protocolName != null) fields['protocolName'] = metrics.protocolName
+      if (metrics.connectionReused != null) fields['connectionReused'] = metrics.connectionReused
+    }
+    if (!this.addError(fields, error)) return this.drop('tooLarge')
     return this.record('finish', fields, handle)
   }
   abandon(handle : Observation) : UTSJSONObject { return this.record('abandon', {}, handle) }
   socket(url : string, headers : string[][]) : UTSJSONObject {
-    if (url.length > 4096 || !this.validHeaders(headers)) return { code: 'invalid' }
+    if (url.length > 4096 || !this.validHeaders(headers)) return this.drop('invalid')
     return this.record('socket', { url, headers }, null)
   }
-  socketEvent(handle : Observation, kind : string, closeCode : number | null) : UTSJSONObject {
-    if (kind.length > 24) return { code: 'invalid' }
+  socketEvent(handle : Observation, kind : string, closeCode : number | null, details : SocketDetails | null = null) : UTSJSONObject {
+    if (kind.length > 24) return this.drop('invalid')
     const fields : UTSJSONObject = { kind }
     if (closeCode != null) fields['closeCode'] = closeCode
+    if (details != null) {
+      if (!this.validHeaders(details.headers) || (details.reason ?? '').length > 4096 ||
+        (details.failure ?? '').length > 16 || !this.addError(fields, details.error)) return this.drop('invalid')
+      fields['headers'] = details.headers
+      if (details.statusCode != null) fields['statusCode'] = details.statusCode
+      if (details.reason != null) fields['reason'] = details.reason
+      if (details.failure != null) fields['failure'] = details.failure
+    }
     return this.record('socketEvent', fields, handle)
   }
-  socketText(handle : Observation, direction : string, text : string) : UTSJSONObject {
-    if (direction.length > 8 || text.length > 8192) return { code: 'tooLarge' }
-    return this.record('socketMessage', { direction, text }, handle)
+  socketText(handle : Observation, direction : string, text : string, outcome : string | null = null) : UTSJSONObject {
+    if (direction.length > 8 || text.length > 8192 || (outcome ?? '').length > 16) return this.drop('tooLarge')
+    const fields : UTSJSONObject = { direction, text }
+    if (outcome != null) fields['outcome'] = outcome
+    return this.record('socketMessage', fields, handle)
   }
-  socketBinary(handle : Observation, direction : string, bytes : number) : UTSJSONObject {
-    if (direction.length > 8) return { code: 'invalid' }
-    return this.record('socketMessage', { direction, bytes }, handle)
+  socketBinary(handle : Observation, direction : string, bytes : number, outcome : string | null = null) : UTSJSONObject {
+    if (direction.length > 8 || (outcome ?? '').length > 16) return this.drop('invalid')
+    const fields : UTSJSONObject = { direction, bytes }
+    if (outcome != null) fields['outcome'] = outcome
+    return this.record('socketMessage', fields, handle)
+  }
+  socketResult(handle : Observation, messageId : string, outcome : string, failure : string | null = null,
+    error : NetworkError | null = null) : UTSJSONObject {
+    if (messageId.length != 36 || outcome.length > 16 || (failure ?? '').length > 16) return this.drop('invalid')
+    const fields : UTSJSONObject = { messageId, outcome }
+    if (failure != null) fields['failure'] = failure
+    if (!this.addError(fields, error)) return this.drop('tooLarge')
+    return this.record('socketResult', fields, handle)
   }
   storageRead() : UTSJSONObject {
     const next = this.call('read', {})

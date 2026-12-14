@@ -39,7 +39,8 @@ export function observeUni(client, host) {
         const message = data(response, 'errMsg')
         const cancelled = message === operation + ':fail abort'
         const timeout = message === operation + ':fail timeout'
-        client.finish(handle, cancelled ? 'cancelled' : 'failed', requestComplete, false, cancelled ? undefined : timeout ? 'timeout' : 'unknown')
+        client.finish(handle, cancelled ? 'cancelled' : 'failed', requestComplete, false,
+          cancelled ? undefined : timeout ? 'timeout' : 'unknown', { error: typeof message === 'string' ? { message } : undefined })
         return
       }
       const code = data(response, 'statusCode')
@@ -107,25 +108,74 @@ export function observeUni(client, host) {
         client.socketEvent(handle, 'observationEnded')
         return task
       }
-      const end = (kind, code) => {
-        if (sockets.delete(task)) client.socketEvent(handle, kind, code)
+      const end = (kind, code, details) => {
+        if (sockets.delete(task)) client.socketEvent(handle, kind, code, details)
       }
       sockets.set(task, handle)
       inspect(() => {
-        task.onOpen(() => client.socketEvent(handle, 'opened'))
+        task.onOpen(event => {
+          const headers = inspect(() => data(event, 'header'))
+          client.socketEvent(handle, 'opened', undefined, { headers })
+        })
         task.onMessage(message => inspect(() => client.socketMessage(handle, 'incoming', data(message, 'data'))))
-        task.onError(() => end('failed'))
+        task.onError(event => {
+          const message = inspect(() => data(event, 'errMsg'))
+          end('failed', undefined, { error: typeof message === 'string' ? { message } : undefined })
+        })
         task.onClose(event => {
           const code = inspect(() => data(event, 'code'))
-          end('closed', Number.isInteger(code) && code >= 1000 && code <= 4999 ? code : undefined)
+          const reason = inspect(() => data(event, 'reason'))
+          end('closed', Number.isInteger(code) && code >= 1000 && code <= 4999 ? code : undefined,
+            { reason: typeof reason === 'string' ? reason : undefined })
         })
       }, () => end('observationEnded'))
       return task
     },
     send(task, options) {
-      const result = task.send(options)
       const handle = sockets.get(task)
-      if (handle && options) inspect(() => client.socketMessage(handle, 'outgoing', data(options, 'data')))
+      if (!handle || !options) return task.send(options)
+      let sent, completed = false
+      const submit = () => {
+        if (!sent) sent = inspect(() => client.socketMessage(handle, 'outgoing', data(options, 'data')))
+      }
+      // Some runtimes complete synchronously. Never manufacture a successful send from a return value.
+      const input = inspect(() => {
+        if (Reflect.ownKeys(options).length > 64) throw new RangeError('send options')
+        const success = data(options, 'success'), fail = data(options, 'fail')
+        if (![success, fail, data(options, 'complete')].some(fn => typeof fn === 'function')) return options
+        const descriptors = Object.getOwnPropertyDescriptors(options)
+        for (const name of ['success', 'fail']) {
+          const original = name === 'success' ? success : fail
+          descriptors[name] = { enumerable: true, configurable: true, writable: true, value: function (...args) {
+            if (!completed) {
+              completed = true
+              submit()
+              inspect(() => {
+                if (!sent?.messageId) return
+                if (name === 'success') client.socketResult(handle, sent.messageId, 'sent')
+                else client.socketResult(handle, sent.messageId, 'failed', 'unknown', { message: data(args[0], 'errMsg') })
+              })
+            }
+            if (typeof original === 'function') return Reflect.apply(original, this, args)
+          } }
+        }
+        return Object.create(Object.getPrototypeOf(options), descriptors)
+      })
+      const result = task.send(input ?? options)
+      if (!completed && input) submit()
+      if (input === options && sent?.messageId) inspect(() => {
+        if (result instanceof Promise) result.then(() => client.socketResult(handle, sent.messageId, 'sent'),
+          () => client.socketResult(handle, sent.messageId, 'failed', 'unknown'))
+      })
+      return result
+    },
+    close(task, options) {
+      const handle = sockets.get(task)
+      const result = task.close(options)
+      if (handle && sockets.has(task)) inspect(() => {
+        const code = data(options, 'code'), reason = data(options, 'reason')
+        client.socketEvent(handle, 'closeRequested', code, { reason })
+      })
       return result
     }
   })

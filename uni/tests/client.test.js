@@ -13,6 +13,7 @@ function fixture(options = {}) {
     events.push(event)
     if (event.op === 'init') return JSON.stringify({ code: 'ok', lease: randomUUID() })
     if (event.op === 'status' || event.op === 'read') return JSON.stringify({ code: 'ok', ...state })
+    if (event.op === 'socketMessage') return JSON.stringify({ code: 'recorded', messageId: randomUUID() })
     if (event.op === 'dispose') return '{"code":"ok"}'
     return JSON.stringify({ code: 'recorded', token: randomUUID() })
   }, { mode: 'legacy', owner: randomUUID(), ...options })
@@ -187,4 +188,75 @@ test('unobservable callbacks and socket metadata keep the original operation usa
   assert.equal(events.at(-1).kind, 'closed')
   assert.equal(Object.hasOwn(events.at(-1), 'closeCode'), false)
   assert.equal(observed.inspectionErrors, 2)
+})
+
+test('process typed evidence as a unit, retain signed precision and skip all private fields', () => {
+  const { events, client } = fixture({ processField: (key, value) => key === 'context.secret' ? null : value })
+  const context = [['', 'integer', '-9223372036854775808'], ['list', 'array', '1'], ['', 'string', 'item']]
+  const site = { file: 'call.js', line: 4, function: 'submit', context }
+  assert.equal(client.log('error', 'test', 'message', { type: 'Example', domain: 'sample', code: '-1' }, false, site).code, 'recorded')
+  assert.deepEqual(events.at(-1).context, context)
+  assert.equal(events.at(-1).errorCode, '-1')
+  client.log('info', 'test', 'omitted', null, false, { context: [['', 'object', '1'], ['secret', 'string', 'blocked']] })
+  assert.equal(events.at(-1).context, undefined)
+  const unsafe = { get context() { assert.fail('read context') } }
+  client.log('info', 'test', 'blocked', { type: 'blocked' }, true, unsafe)
+  client.marker('test', 'blocked', true, true)
+  assert.equal(events.at(-1).message, '[private]')
+  assert.equal(JSON.stringify(events).includes('blocked'), false)
+  assert.equal(client.log('info', 'test', 'invalid', null, false, unsafe).code, 'invalid')
+  assert.equal(client.log('info', 'test', 'large', null, false, { context: new Array(129) }).code, 'tooLarge')
+})
+
+test('validate phase offsets and retry invalid completion without losing the handle', () => {
+  const { events, client } = fixture()
+  const request = client.http('GET', 'https://fixture.invalid').handle
+  const finish = phases => client.finish(request, 'completed', false, true, undefined, { metrics: { phases } })
+  for (const row of [['tls', '10', '2'], ['dns', '9223372036854775808', ''], ['dns', 'x', '1']]) {
+    assert.equal(finish([row]).code, 'invalid')
+  }
+  assert.equal(finish([['dns', '0', ''], ['connect', '2', '3']]).code, 'recorded')
+  assert.equal(events.filter(x => x.op === 'finish').length, 1)
+  assert.equal(finish([]).code, 'stale')
+})
+
+test('correlate synchronous and asynchronous socket outcomes once, preserving callback context and exceptions', () => {
+  const { client, events } = fixture()
+  const task = { onOpen() {}, onMessage() {}, onError() {}, onClose(f) { this.end = f },
+    send(input) { input.success.call(task, 7); input.fail({}); return 9 } }
+  const observed = observeUni(client, { connectSocket() { return task } })
+  observed.connectSocket({ url: 'wss://fixture.invalid' })
+  let calls = 0
+  assert.equal(observed.send(task, { data: 'hello', success(n) {
+    assert.equal(this, task); assert.equal(n, 7); calls++
+  } }), 9)
+  assert.equal(calls, 1)
+  assert.deepEqual(events.filter(x => x.op === 'socketResult').map(x => x.outcome), ['sent'])
+  const first = events.at(-1).messageId
+  let failure
+  task.send = options => { failure = options.fail }
+  observed.send(task, { data: 'next', fail() { throw Error('caller') } })
+  assert.throws(() => failure({ errMsg: 'disconnected' }), /caller/)
+  assert.equal(events.at(-1).outcome, 'failed')
+  assert.notEqual(events.at(-1).messageId, first)
+  assert.equal(events.at(-1).errorMessage, 'disconnected')
+  task.end({ code: 1000, reason: 'finished' })
+  assert.equal(events.at(-1).reason, 'finished')
+})
+
+test('one failed exchange drops one observation', () => {
+  const client = createOsservio(input => {
+    if (JSON.parse(input).op === 'init') return JSON.stringify({ code: 'ok', lease: randomUUID() })
+    throw Error('unavailable')
+  }, { mode: 'legacy', owner: randomUUID() })
+  assert.equal(client.log('info', 'sample', 'message').code, 'transportError')
+  assert.equal(client.status().dropped, 1)
+})
+
+test('preserve repeated authorized response headers in wire order', () => {
+  const { events, client } = fixture({ processField: (key, value) => key === 'header.secret' ? null : value })
+  const handle = client.http('GET', 'https://fixture.invalid/').handle
+  const rows = [['Set-Cookie', 'a=1'], ['Set-Cookie', 'b=2']]
+  assert.equal(client.response(handle, 200, [...rows, ['Secret', 'hidden']]).code, 'recorded')
+  assert.deepEqual(events.at(-1).headers, rows)
 })

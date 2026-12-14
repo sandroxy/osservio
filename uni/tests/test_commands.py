@@ -23,7 +23,8 @@ class Commands(unittest.TestCase):
     def test_client_frames(self):
         self.assertEqual({frame["op"] for frame in self.frames}, set(
             "init status baseline debug show expand collapse hide log marker http body response finish "
-            "abandon socket socketEvent socketMessage read value diagnostics dispose".split()))
+            "abandon socket socketEvent socketMessage socketResult read value diagnostics dispose "
+            "statistics metricKit recoverSignals installSignals".split()))
         for frame in self.frames:
             with self.subTest(op=frame["op"]):
                 self.validator.validate(frame)
@@ -36,6 +37,17 @@ class Commands(unittest.TestCase):
         for change in ({"v": 1}, {"v": "2"}, {"lease": init["owner"]}, {"mode": "web"}, {"debug": 1},
                        {"durationMillis": 86400001}, {"storageKeys": ["x", "x"]}, {"extra": True}):
             self.assertFalse(self.validator.is_valid(dict(init, **change)), change)
+
+    def test_extended_evidence(self):
+        for frame in (dict(self.frame("init"), bodyByteLimit=0), dict(self.frame("init"), messageByteLimit=65537),
+                      dict(self.frame("log", privateText=True), context=[["", "string", "leak"]]),
+                      dict(self.frame("log", privateText=False), context=[["n", "bigint", "1"]]),
+                      dict(self.frame("marker", privateText=True), message="leak"),
+                      dict(self.frame("finish", state="completed"), phases=[["dns", -2, ""]]),
+                      dict(self.frame("socketMessage", direction="incoming"), outcome="queued"),
+                      dict(self.frame("socketResult", outcome="sent"), failure="unknown"),
+                      dict(self.frame("socketResult", outcome="sent"), outcome="failed")):
+            self.assertFalse(self.validator.is_valid(frame), frame)
 
     def test_privacy_and_lifecycle(self):
         private = self.frame("log", privateText=True)

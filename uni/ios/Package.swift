@@ -12,7 +12,8 @@ let package = Package(
             .product(name: "OsservioStore", package: "Osservio"),
             .product(name: "OsservioRuntime", package: "Osservio"),
             .product(name: "OsservioUI", package: "Osservio"),
-            .product(name: "OsservioExport", package: "Osservio")
+            .product(name: "OsservioExport", package: "Osservio"),
+            .product(name: "OsservioCrash", package: "Osservio")
         ])
     ]
 )

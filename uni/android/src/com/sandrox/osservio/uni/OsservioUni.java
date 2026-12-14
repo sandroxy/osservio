@@ -13,6 +13,7 @@ import com.sandrox.osservio.ui.InspectorSession;
 import com.sandrox.osservio.ui.InspectorView;
 import java.io.IOException;
 import java.util.Collections;
+import org.json.JSONObject;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.locks.ReentrantLock;
@@ -37,14 +38,22 @@ public final class OsservioUni {
                 event.array("storageKeys");
                 boolean debug = event.flag("debug"), baseline = event.flag("baseline");
                 int duration = event.number("durationMillis");
+                int bodyLimit = event.has("bodyByteLimit") ? event.number("bodyByteLimit") : 16384;
+                int messageLimit = event.has("messageByteLimit") ? event.number("messageByteLimit") : 4096;
+                boolean materials = !event.has("enhancedMaterials") || event.flag("enhancedMaterials");
+                boolean floating = !event.has("floatingMaterial") || event.flag("floatingMaterial");
+                require(bodyLimit > 0 && bodyLimit <= 65536 && messageLimit > 0 && messageLimit <= 65536);
                 require(duration <= 86400000);
                 if (active == null) {
-                    active = new OsservioUni(activity.getApplication(), owner, mode, event.keys, baseline, debug, duration);
+                    active = new OsservioUni(activity.getApplication(), owner, mode, event.keys, baseline, debug, duration,
+                        bodyLimit, messageLimit, materials, floating);
                     OsservioUni instance = active;
                     main.post(instance::start);
                 } else {
                     if (!active.owner.equals(owner)) return reply("ownerConflict");
-                    if (!active.mode.equals(mode) || !active.keys.equals(event.keys) || active.duration != duration)
+                    if (!active.mode.equals(mode) || !active.keys.equals(event.keys) || active.duration != duration ||
+                        active.bodyLimit != bodyLimit || active.messageLimit != messageLimit ||
+                        active.materials != materials || active.floating != floating)
                         return reply("configurationConflict");
                     active.network.reset();
                     active.reads.cancel();
@@ -66,7 +75,9 @@ public final class OsservioUni {
     private final UUID owner;
     private final String mode;
     private final List<String> keys;
-    private final int duration;
+    private final int duration, bodyLimit, messageLimit;
+    private final boolean materials, floating;
+    private volatile JSONObject receipt = new JSONObject(Collections.singletonMap("state", "idle"));
     private volatile String lease;
     private final Application app;
     private final CaptureController capture;
@@ -91,12 +102,14 @@ public final class OsservioUni {
     private volatile String ui = "hidden", diagnostics = "idle", pathStatus = "pending";
     private InspectorSession inspector;
 
-    private OsservioUni(Application app, UUID owner, String mode, List<String> keys, boolean baseline, boolean debug, int duration) {
+    private OsservioUni(Application app, UUID owner, String mode, List<String> keys, boolean baseline, boolean debug,
+                        int duration, int bodyLimit, int messageLimit, boolean materials, boolean floating) {
+        this.bodyLimit = bodyLimit; this.messageLimit = messageLimit; this.materials = materials; this.floating = floating;
         this.app = app; this.owner = owner; this.mode = mode; this.keys = keys; this.duration = duration;
         capture = new CaptureController(baseline, debug, duration == 0 ? null : Long.valueOf(duration), LogClock.SYSTEM);
         log = new LogRecorder(logs, capture);
-        http = new HTTPRecorder(requests, capture, new HTTPPrivacyPolicy());
-        socket = new WebSocketRecorder(sockets, capture, new WebSocketPrivacyPolicy());
+        http = new HTTPRecorder(requests, capture, new HTTPPrivacyPolicy(true, null, HTTPPrivacyPolicy.BodyPolicy.PUBLIC_UTF8, bodyLimit));
+        socket = new WebSocketRecorder(sockets, capture, new WebSocketPrivacyPolicy(true, null, true, messageLimit));
         network = new NetworkObservations(http, socket);
         history = new SQLiteBreadcrumbStore(app, owner, new BreadcrumbPersistenceOptions());
         incidents = new SQLiteIncidentStore(app, owner, new IncidentPersistenceOptions());
@@ -124,8 +137,10 @@ public final class OsservioUni {
                 InspectorView view = new InspectorView(context, log, logs, http, requests, socket, sockets,
                     environment, markers, history, history, incidents, exporter, storage);
                 view.setRecentFilterOwner(owner);
+                view.setEnhancedMaterialsEnabled(materials);
                 return view;
             });
+            inspector.setFloatingEntryMaterialEnabled(floating);
             inspector.attach(activity);
             boolean available = true;
             switch (action) {
@@ -165,11 +180,16 @@ public final class OsservioUni {
                 return reply("ok");
             case "read": return reads.next();
             case "value": return reads.accept(event);
+            case "statistics": return CaptureReport.counters(capture.statistics.snapshot());
+            case "metricKit": case "recoverSignals": case "installSignals": return reply("unsupported");
             case "diagnostics":
                 if (diagnostics.equals("pending")) return reply("busy");
                 diagnostics = "pending";
-                recovery.recover(provider, (receipt, error) -> diagnostics = error == null ?
-                    "saved:" + receipt.savedCount : "failed:" + code(error.kind));
+                receipt = new JSONObject(Collections.singletonMap("state", "pending"));
+                recovery.recover(provider, (result, error) -> {
+                    receipt = CaptureReport.recovery(result, error);
+                    diagnostics = error == null ? "saved:" + result.savedCount : "failed:" + code(error.kind);
+                });
                 return reply("scheduled");
             default: break;
         }
@@ -178,22 +198,29 @@ public final class OsservioUni {
         if (event.op.equals("status")) {
             return reply("ok", "capture", code(status.mode), "baseline", status.baselineEnabled,
                 "session", status.sessionId, "remainingMillis", status.remainingMillis,
-                "lastPresentation", ui, "diagnostics", diagnostics, "networkPath", pathStatus);
+                "lastPresentation", ui, "diagnostics", diagnostics, "recovery", receipt, "networkPath", pathStatus,
+                "mode", mode, "metricKit", "unsupported", "signalRecorder", "unsupported");
         }
         if (status.sessionId == null || (!status.debugEnabled && !event.op.equals("marker"))) return reply("inactive");
         if (!status.sessionId.equals(event.text("session"))) return reply("stale");
-        if (event.op.equals("marker")) return reply(markers.record(BreadcrumbEvent.Kind.HOST_MARKER, event.text("category"),
-            LogMessage.publicText(event.text("message")), null, event.flag("retain") ?
-                BreadcrumbEvent.Retention.RESTART_RELEVANT : BreadcrumbEvent.Retention.MEMORY_ONLY));
+        if (event.op.equals("marker")) {
+            boolean hidden = event.has("privateText") && event.flag("privateText");
+            String message = event.text("message");
+            require(!hidden || message.equals("[private]"));
+            return reply(markers.record(BreadcrumbEvent.Kind.HOST_MARKER, event.text("category"),
+                hidden ? LogMessage.privateText(message) : LogMessage.publicText(message), null, event.flag("retain") ?
+                    BreadcrumbEvent.Retention.RESTART_RELEVANT : BreadcrumbEvent.Retention.MEMORY_ONLY));
+        }
         if (event.op.equals("log")) {
             boolean hidden = event.flag("privateText");
             String text = event.text("message"), at = event.text("at"), sequence = event.text("sequence");
-            require(!hidden || (text.equals("[private]") && !event.has("type") && !event.has("stack")));
+            if (hidden) {
+                require(text.equals("[private]"));
+                for (String field : new String[] {"type","stack","domain","errorCode","context","file","function","line"})
+                    require(!event.has(field));
+            }
             require(at.matches("[0-9]{1,16}") && sequence.matches("[1-9][0-9]{0,18}"));
-            LogDetails details = hidden ? null : LogDetails.publicValues(new LogValue[0], new LogField[] {
-                new LogField("uni.mode", LogValue.string(mode)), new LogField("uni.at", LogValue.string(at)),
-                new LogField("uni.sequence", LogValue.string(sequence)) },
-                event.has("type") ? new LogError(event.text("type"), text, null, null, event.optional("stack")) : null, null);
+            LogDetails details = hidden ? null : LogContext.decode(event, mode, text);
             return reply(log.record(event.choice("level", LogLevel.class), event.text("category"),
                 hidden ? LogMessage.privateText(text) : LogMessage.publicText(text), details));
         }
