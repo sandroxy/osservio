@@ -35,9 +35,16 @@ final class BindingTests: XCTestCase {
             let started = try send("status", "ok")
             let session = try XCTUnwrap(started["session"] as? String)
             let remaining = try XCTUnwrap(started["remainingMillis"] as? Int)
+            let request = try send("http", "recorded", ["session": session, "method": "GET",
+                "url": "https://fixture.invalid/pending", "headers": []])
+            let token = try XCTUnwrap(request["token"] as? String)
             try send("dispose", "stale", wrongPort: true)
             Thread.sleep(forTimeInterval: 0.25)
             lease = ""
+            let other = "159E4D74-73D8-4C34-AA42-11A3DE3B1757"
+            config["owner"] = other
+            try send("init", "ownerConflict", config)
+            config["owner"] = owner
             config["durationMillis"] = 1601
             try send("init", "configurationConflict", config)
             config["durationMillis"] = 1600
@@ -45,6 +52,7 @@ final class BindingTests: XCTestCase {
             lease = old
             try send("dispose", "stale")
             lease = active
+            try send("abandon", "stale", ["session": session, "token": token])
             let rebound = try send("status", "ok")
             let left = try XCTUnwrap(rebound["remainingMillis"] as? Int)
             XCTAssertEqual(rebound["session"] as? String, session)
@@ -55,6 +63,23 @@ final class BindingTests: XCTestCase {
             try send("http", "inactive", ["session": session])
             try send("debug", "ok", ["enabled": true])
             try send("http", "stale", ["session": session])
+            let current = try XCTUnwrap(send("status", "ok")["session"] as? String)
+            let socket = try send("socket", "recorded", ["session": current,
+                "url": "wss://fixture.invalid/pending", "headers": []])
+            let socketToken = try XCTUnwrap(socket["token"] as? String)
+            try send("dispose", "ok")
+            try send("status", "stale")
+            config["owner"] = other
+            lease = ""
+            lease = try XCTUnwrap(send("init", "ok", config)["lease"] as? String)
+            let fresh = try XCTUnwrap(send("status", "ok")["session"] as? String)
+            XCTAssertNotEqual(fresh, current)
+            try send("socketEvent", "stale", ["session": current, "token": socketToken, "kind": "opened"])
+            try send("socketEvent", "stale", ["session": fresh, "token": socketToken, "kind": "opened"])
+            let valid = lease
+            lease = active
+            try send("dispose", "stale")
+            lease = valid
             try send("dispose", "ok")
             try send("status", "stale")
         }

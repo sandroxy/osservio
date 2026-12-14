@@ -31,6 +31,10 @@ jobs:
           python -m pip install -r protocol/requirements.txt
           python -m unittest discover -s protocol -v
           python scripts/test-native-release.py
+      - name: Check Uni and React Native clients and bridge commands
+        run: |
+          node --test uni/tests/*.test.js react-native/tests/*.test.js
+          python -B uni/tests/test_commands.py
 
   android:
     runs-on: ubuntu-24.04
@@ -104,13 +108,22 @@ jobs:
             -destination "platform=iOS Simulator,id=$OSSERVIO_SIMULATOR_ID,arch=arm64" \
             -derivedDataPath .build/ios-ci -resultBundlePath .build/ios-results.xcresult \
             CODE_SIGNING_ALLOWED=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=YES SWIFT_SUPPRESS_WARNINGS=NO test
+      - name: Check native bridge lifecycle and storage
+        working-directory: bridge/ios
+        env:
+          OSSERVIO_SIMULATOR_ID: ${{ steps.simulator.outputs.id }}
+        run: |
+          xcodebuild -scheme OsservioBridge -disableAutomaticPackageResolution -skipPackageUpdates \
+            -destination "platform=iOS Simulator,id=$OSSERVIO_SIMULATOR_ID,arch=arm64" \
+            -derivedDataPath ../../.build/bridge-ci -resultBundlePath ../../.build/bridge-results.xcresult \
+            CODE_SIGNING_ALLOWED=NO test
       - name: Verify locked inputs stayed unchanged
-        run: git diff --exit-code -- Package.resolved
+        run: git diff --exit-code -- Package.resolved bridge/ios/Package.resolved
       - name: Keep native test results
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ios-test-results
-          path: .build/ios-results.xcresult
+          path: .build/*-results.xcresult
           include-hidden-files: true
           retention-days: 7
