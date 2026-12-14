@@ -1,0 +1,229 @@
+import Foundation
+import UIKit
+import OsservioCore
+import OsservioStore
+import OsservioRuntime
+import OsservioExport
+import OsservioUI
+
+/// The synchronous port does not dispatch synchronously onto the main queue.
+@objc(OsservioUni)
+public final class OsservioUni: NSObject {
+    private static let gate = NSLock()
+    private static var active: Binding?
+
+    @objc(exchange:)
+    public static func exchange(_ input: String) -> String {
+        guard gate.try() else { return reply("busy") }
+        defer { gate.unlock() }
+        do {
+            let event = try Command(input)
+            if event.op == "init" {
+                let mode = try event.text("mode"), keys = try event.keys(), duration = try event.number("durationMillis")
+                let baseline = try event.flag("baseline"), debug = try event.flag("debug")
+                guard let owner = UUID(uuidString: try event.text("owner")), ["legacy", "uts", "x"].contains(mode),
+                      try event.text("lease").isEmpty, duration <= 86400000 else { throw InputFailure.invalid }
+                let binding: Binding
+                if let current = active {
+                    guard current.owner == owner else { return reply("ownerConflict") }
+                    guard current.mode == mode, current.duration == duration, current.reads.keys == keys else {
+                        return reply("configurationConflict")
+                    }
+                    current.network.reset()
+                    current.reads.cancel()
+                    binding = current
+                } else {
+                    binding = try Binding(owner: owner, mode: mode, keys: keys, duration: duration, baseline: baseline, debug: debug)
+                    active = binding
+                    DispatchQueue.main.async { binding.start() }
+                }
+                binding.lease = UUID().uuidString
+                return reply("ok", ["lease": binding.lease])
+            }
+            guard let binding = active, binding.lease == (try event.text("lease")) else { return reply("stale") }
+            if event.op == "dispose" {
+                guard binding.capture.close() else { return reply("busy") }
+                active = nil
+                binding.reads.cancel()
+                binding.storage?.close()
+                binding.recovery.close()
+                binding.provider.close()
+                DispatchQueue.main.async { binding.close() }
+                return reply("ok")
+            }
+            if ["show", "expand", "hide", "collapse"].contains(event.op) {
+                let lease = binding.lease
+                DispatchQueue.main.async {
+                    gate.lock()
+                    let valid = active === binding && binding.lease == lease
+                    gate.unlock()
+                    if valid { binding.present(event.op) }
+                }
+                return reply("scheduled")
+            }
+            return try binding.apply(event)
+        } catch CaptureConfigurationError.busy { return reply("busy") }
+        catch InputFailure.unavailable { return reply("unavailable") }
+        catch InputFailure.invalid { return reply("invalid") }
+        catch let error as CocoaError where error.code == .propertyListReadCorrupt { return reply("invalid") }
+        catch { return reply("nativeError", ["type": String(describing: type(of: error))]) }
+    }
+}
+
+private final class Binding: @unchecked Sendable {
+    let owner: UUID
+    let mode: String
+    let duration: Int
+    var lease = ""
+    let capture: CaptureController
+    let network: NetworkObservations
+    let reads: StorageReads
+    let storage: KeyValueInspection?
+    let provider = SystemDiagnostics()
+    let recovery: SystemDiagnosticRecovery
+    private let logs: MemoryLogStore
+    private let log: LogRecorder
+    private let requests: MemoryHTTPStore
+    private let sockets: MemoryWebSocketStore
+    private let history: SQLiteBreadcrumbStore
+    private let incidents: SQLiteIncidentStore
+    private let exporter: IncidentFileExporter
+    private let markers: BreadcrumbRecorder
+    private let environment = RuntimeEnvironment()
+    private let statusLock = NSLock()
+    private var diagnostics = "idle"
+    private var presentation = "hidden"
+    @MainActor private var inspector: InspectorSession?
+    @MainActor private var signals: RuntimeSignals?
+    @MainActor private var paths: NetworkPathSignals?
+    @MainActor private weak var host: UIWindow?
+
+    init(owner: UUID, mode: String, keys: [String], duration: Int, baseline: Bool, debug: Bool) throws {
+        self.owner = owner
+        self.mode = mode
+        self.duration = duration
+        capture = duration == 0 ? CaptureController(baselineEnabled: baseline, debugEnabled: debug) :
+            try CaptureController(baselineEnabled: baseline, debugEnabled: debug, debugAutoOffAfterMillis: UInt64(duration))
+        logs = try MemoryLogStore(recordLimit: 200, textByteLimit: 65536)
+        log = try LogRecorder(sink: logs, captureController: capture)
+        requests = try MemoryHTTPStore(recordLimit: 100, textByteLimit: 65536, bodyByteLimit: 32768)
+        sockets = try MemoryWebSocketStore(recordLimit: 200, textByteLimit: 65536, payloadByteLimit: 16384)
+        network = try NetworkObservations(
+            http: HTTPRecorder(sink: requests, captureController: capture, privacy: HTTPPrivacyPolicy()),
+            socket: WebSocketRecorder(sink: sockets, captureController: capture, privacy: WebSocketPrivacyPolicy()))
+        reads = StorageReads(keys: keys)
+        storage = keys.isEmpty ? nil : try KeyValueInspection(owner: owner, registrations: [
+            .init(domain: .init(id: "uni", name: "Uni", backend: "uni.getStorage", scope: "Registered keys"), source: reads)
+        ])
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+              let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { throw InputFailure.unavailable }
+        let account = "Osservio/Uni/" + owner.uuidString
+        history = try SQLiteBreadcrumbStore(directory: support.appendingPathComponent(account + "/Breadcrumbs"))
+        incidents = try SQLiteIncidentStore(directory: support.appendingPathComponent(account + "/Incidents"))
+        exporter = try IncidentFileExporter(directory: caches.appendingPathComponent(account + "/Exports"))
+        markers = try BreadcrumbRecorder(sink: history, captureController: capture)
+        recovery = SystemDiagnosticRecovery(captureController: capture, archive: incidents)
+    }
+
+    @MainActor func start() {
+        signals = RuntimeSignals(recorder: markers)
+        paths = NetworkPathSignals(recorder: markers)
+        signals?.start()
+        paths?.start()
+    }
+    @MainActor private func makeInspector() -> InspectorViewController {
+        let view = InspectorViewController(logRecorder: log, logHistory: logs,
+            httpRecorder: network.http, httpHistory: requests, webSocketRecorder: network.socket, webSocketHistory: sockets,
+            environment: environment, breadcrumbRecorder: markers, breadcrumbHistory: history, breadcrumbArchive: history,
+            incidentArchive: incidents, incidentExporter: exporter, keyValueInspection: storage)
+        view.recentFilterOwner = owner
+        return view
+    }
+    @MainActor func present(_ action: String) {
+        var result = "unavailable"
+        defer { statusLock.lock(); presentation = result; statusLock.unlock() }
+        if host == nil || host?.isHidden == true || host?.windowScene?.activationState == .unattached {
+            inspector?.dispose()
+            inspector = nil
+            let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .filter { $0.activationState == .foregroundActive }.flatMap { $0.windows }.filter { $0.isKeyWindow }
+            // A classic app without a scene manifest uses the delegate's window.
+            guard let window = windows.count == 1 ? windows.first :
+                    (UIApplication.shared.connectedScenes.isEmpty ? UIApplication.shared.delegate?.window ?? nil : nil),
+                  !window.isHidden else { return }
+            host = window
+            inspector = InspectorSession(window: window) { [unowned self] in self.makeInspector() }
+        }
+        guard let inspector else { return }
+        switch action {
+        case "expand": guard inspector.expand() else { return }
+        case "show": guard inspector.showEntry() else { return }
+        case "collapse": inspector.collapse()
+        case "hide": inspector.hideEntry()
+        default: return
+        }
+        result = String(describing: inspector.presentation)
+    }
+    @MainActor func close() {
+        inspector?.dispose()
+        signals?.stop()
+        paths?.stop()
+        history.close { if case .failure = $0 { NSLog("Osservio breadcrumb close failed") } }
+        incidents.close { if case .failure = $0 { NSLog("Osservio incident close failed") } }
+        exporter.close { if case .failure = $0 { NSLog("Osservio export close failed") } }
+    }
+    func apply(_ event: Command) throws -> String {
+        switch event.op {
+        case "debug":
+            try capture.setDebugEnabled(event.flag("enabled"))
+            return reply("ok")
+        case "baseline": return try reply(capture.setBaselineEnabled(event.flag("enabled")) ? "ok" : "busy")
+        case "read": return reads.next()
+        case "value": return try reads.accept(event)
+        case "diagnostics":
+            statusLock.lock()
+            guard diagnostics != "pending" else { statusLock.unlock(); return reply("busy") }
+            diagnostics = "pending"
+            statusLock.unlock()
+            recovery.recover(from: provider) { [weak self] outcome in
+                guard let self else { return }
+                self.statusLock.lock(); defer { self.statusLock.unlock() }
+                switch outcome {
+                case .success(let receipt): self.diagnostics = "saved:" + String(receipt.savedCount)
+                case .failure(let error): self.diagnostics = "failed:" + String(describing: error)
+                }
+            }
+            return reply("scheduled")
+        default: break
+        }
+        guard let status = capture.status() else { return reply("busy") }
+        if event.op == "status" {
+            statusLock.lock(); defer { statusLock.unlock() }
+            var info: [String: Any] = ["capture": status.mode.rawValue, "baseline": status.baselineEnabled,
+                "remainingMillis": status.remainingMillis, "lastPresentation": presentation, "diagnostics": diagnostics]
+            if let session = status.sessionID { info["session"] = session }
+            return reply("ok", info)
+        }
+        guard let session = status.sessionID, status.debugEnabled || event.op == "marker" else { return reply("inactive") }
+        guard session == (try event.text("session")) else { return reply("stale") }
+        if event.op == "marker" {
+            return try reply(markers.record(.hostMarker, label: event.text("category"), message: .publicText(event.text("message")),
+                retention: event.flag("retain") ? .restartRelevant : .memoryOnly))
+        }
+        if event.op == "log" {
+            let hidden = try event.flag("privateText"), text = try event.text("message")
+            let at = try event.text("at"), sequence = try event.text("sequence")
+            guard !hidden || (text == "[private]" && !event.has("type") && !event.has("stack")),
+                  (1...16).contains(at.utf8.count), (1...19).contains(sequence.utf8.count), sequence.first != "0",
+                  (at + sequence).utf8.allSatisfy({ (48...57).contains($0) }) else { throw InputFailure.invalid }
+            let error = event.has("type") ? try LogError(type: event.text("type"), message: text,
+                stackTrace: event.has("stack") ? event.text("stack") : nil) : nil
+            let details: LogDetails? = hidden ? nil : .publicValues(attributes: [
+                LogField("uni.mode", .string(mode)), LogField("uni.at", .string(at)),
+                LogField("uni.sequence", .string(sequence))], error: error)
+            return try reply(log.record(event.choice("level"), category: event.text("category"),
+                message: hidden ? .privateText(text) : .publicText(text), details: details))
+        }
+        return try network.apply(event)
+    }
+}

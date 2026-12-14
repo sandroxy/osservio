@@ -1,0 +1,18 @@
+// swift-tools-version: 5.9
+import PackageDescription
+
+let package = Package(
+    name: "OsservioBridge",
+    platforms: [.iOS(.v13)],
+    products: [.library(name: "OsservioBridge", type: .dynamic, targets: ["OsservioBridge"])],
+    dependencies: [.package(name: "Osservio", path: "../..")],
+    targets: [
+        .target(name: "OsservioBridge", dependencies: [
+            .product(name: "OsservioCore", package: "Osservio"),
+            .product(name: "OsservioStore", package: "Osservio"),
+            .product(name: "OsservioRuntime", package: "Osservio"),
+            .product(name: "OsservioUI", package: "Osservio"),
+            .product(name: "OsservioExport", package: "Osservio")
+        ])
+    ]
+)
