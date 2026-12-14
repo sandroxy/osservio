@@ -279,6 +279,45 @@ test('a throttled completion cannot strand the last native slot in an automatic 
   assert.equal(client.socket('wss://a.test').code, 'recorded')
 })
 
+test('mixed requests and sockets reclaim saturated windows without leaking across sessions', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 10000 })
+  for (const mode of ['legacy', 'uts', 'x', 'react-native']) {
+    const { client, events, state } = fixture({ mode })
+    let previous = []
+    for (let window = 0; window < 8; ++window) {
+      const start = events.length
+      const active = Array.from({ length: 64 }, (_, i) => {
+        const result = i % 2 ? client.socket('wss://example.test') : client.http('GET', 'https://example.test')
+        assert.equal(result.code, 'recorded', mode)
+        return result.handle
+      })
+      const retired = events.slice(start).filter(x => x.op === 'abandon' || x.kind === 'observationEnded')
+      assert.equal(retired.length, previous.length)
+      assert.equal(new Set(retired.map(x => x.token)).size, retired.length)
+      assert.ok(retired.every(x => x.session === state.session))
+      for (const old of previous) {
+        const late = old.kind === 'socket' ? client.socketEvent(old, 'closed', 1000) : client.abandon(old)
+        assert.equal(late.code, 'stale')
+      }
+      const sent = active.length + retired.length
+      for (let i = sent; i < 200; i++) assert.equal(client.marker('check', 'sample').code, 'recorded')
+      for (const handle of active) {
+        const result = handle.kind === 'socket' ? client.socketEvent(handle, 'closed', 1000)
+          : client.finish(handle, 'completed', false, false)
+        assert.equal(result.code, 'rateLimited')
+      }
+      previous = active
+      t.mock.timers.tick(1000)
+    }
+    assert.equal(client.status().dropped, 8 * 64)
+    state.session = randomUUID()
+    const start = events.length
+    assert.equal(client.http('GET', 'https://replacement.test').code, 'recorded')
+    assert.deepEqual(events.slice(start).map(x => x.op), ['status', 'http'])
+    assert.equal(client.dispose().code, 'ok')
+  }
+})
+
 test('an expired session never releases a token in the replacement session', t => {
   t.mock.timers.enable({ apis: ['Date'], now: 123456 })
   const { client, events, state } = fixture()
