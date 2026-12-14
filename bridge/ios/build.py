@@ -8,7 +8,9 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parent
 NAME = "OsservioBridge"
-BUNDLES = ("Osservio_OsservioUI.bundle", "Osservio_OsservioRuntime.bundle", "ZIPFoundation_ZIPFoundation.bundle")
+BUNDLES = ("Osservio_OsservioUI.bundle", "Osservio_OsservioRuntime.bundle",
+           "Osservio_OsservioCrashSupport.bundle", "Osservio_OsservioCrashBackend.bundle",
+           "ZIPFoundation_ZIPFoundation.bundle")
 
 
 def build(frameworks, resources, sdk, arch, legacy, classic_sdk, variant="debug"):
@@ -51,7 +53,11 @@ def build(frameworks, resources, sdk, arch, legacy, classic_sdk, variant="debug"
         CFBundleInfoDictionaryVersion="6.0", CFBundlePackageType="FMWK", CFBundleVersion="1",
         CFBundleShortVersionString=manifest["version"], MinimumOSVersion="13.0",
         CFBundleSupportedPlatforms=["iPhoneSimulator" if sdk == "iphonesimulator" else "iPhoneOS"])))
+    # Keep the manifests of the linked crash support targets with the binaries.
     for name in BUNDLES:
+        if name != "Osservio_OsservioUI.bundle":
+            with (product / name / "PrivacyInfo.xcprivacy").open("rb") as manifest_file:
+                plistlib.load(manifest_file)
         shutil.copytree(product / name, resources / name, dirs_exist_ok=True)
 
 
