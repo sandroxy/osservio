@@ -1,0 +1,21 @@
+{
+  "name": "@sandrox/osservio",
+  "version": "1.0.0",
+  "description": "Native Osservio inspector and bounded observations for React Native",
+  "license": "Apache-2.0",
+  "private": true,
+  "main": "index.js",
+  "react-native": "index.js",
+  "types": "index.d.ts",
+  "peerDependencies": {
+    "react": ">=19.1.0",
+    "react-native": "0.81.x"
+  },
+  "codegenConfig": {
+    "name": "OsservioSpec",
+    "type": "modules",
+    "jsSrcsDir": "src",
+    "android": { "javaPackageName": "com.sandrox.osservio.reactnative" },
+    "ios": { "modulesProvider": { "Osservio": "RNOSVModule" } }
+  }
+}

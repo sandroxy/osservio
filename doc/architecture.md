@@ -174,8 +174,12 @@ Shared behavior is expressed through protocol definitions, fixtures, and public
 contracts. A shared C++ or Rust runtime is not an initial requirement. Native UI
 may follow platform conventions while preserving the same inspection semantics.
 
-The [Uni adapter](../uni/README-EN.md) owns the runtime binding, account selection,
-source policy and bounded commands. One native capture controller gates the inspector
+The [Uni adapter](../uni/README-EN.md) and
+[React Native module](../react-native/README.md) use distinct native entry
+points and share the bounded command implementation in `bridge/`. Each host
+supplies account identity and source policy. Adapter and account identity
+are checked before reusing a binding. Registered storage keys remain scoped
+to the host. A read ticket expires independently of the JavaScript callback. One native capture controller gates the inspector
 and the client. A fresh binding replaces the old delivery token without re-enabling
 capture. HTTP and socket observations use explicit host tokens. The application
 chooses one observation layer per operation. The log modules share text-boundary fixtures, and Export modules

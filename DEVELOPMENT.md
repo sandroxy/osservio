@@ -36,6 +36,13 @@ a fixed adapter identity. To test lease lifetime, expiry and storage callbacks,
 run `xcodebuild -scheme OsservioBridge -destination "platform=iOS Simulator,id=$SIMULATOR_ID" test`
 from `bridge/ios` on a selected simulator. The integration repository supplies
 the Android instrumentation checks for the same binding.
+The [React Native module](react-native/README.md) provides a synchronous
+TurboModule, code generation inputs and scoped network observers. Run
+`node --test react-native/tests/*.test.js` in addition to the shared client
+and schema checks. Use `python3 -B react-native/prepare.py --platform both --output .work/osservio-rn`
+with a fresh output directory. Build and exercise the source consumer on each
+platform. Verify autolinking, the bridge and resource bundles, then check the
+running host separately from the generated JavaScript bundle.
 No artifacts have been published.
 
 ## Sources of truth

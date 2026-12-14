@@ -1,0 +1,24 @@
+apply plugin: 'com.android.library'
+apply plugin: 'com.facebook.react'
+
+react {
+    libraryName = 'OsservioSpec'
+    codegenJavaPackageName = 'com.sandrox.osservio.reactnative'
+}
+
+android {
+    namespace 'com.sandrox.osservio.reactnative'
+    compileSdk 36
+    defaultConfig { minSdk 24 }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'com.facebook.react:react-android'
+    implementation 'androidx.core:core:1.17.0'
+    // Local AARs are packaged by the application, not embedded inside another AAR.
+    compileOnly fileTree(dir: 'libs', include: ['osservio-*.aar'])
+}
