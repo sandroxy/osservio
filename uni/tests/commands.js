@@ -1,5 +1,5 @@
 // Emit actual client frames against an isolated transport for schema conformance tests.
-import { createOsservio } from '../js/client.js'
+import { createOsservio } from '../../bridge/js/client.js'
 import { randomUUID } from 'node:crypto'
 
 const frames = []

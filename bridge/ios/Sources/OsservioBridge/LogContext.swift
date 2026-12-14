@@ -10,15 +10,16 @@ struct LogContext {
     }
     mutating func details(_ event: Command, mode: String, message: String) throws -> LogDetails {
         var arguments: [LogValue] = []
-        var fields = try [LogField("uni.mode", .string(mode)), LogField("uni.at", .string(event.text("at"))),
-                          LogField("uni.sequence", .string(event.text("sequence")))]
+        let prefix = mode == "react-native" ? "rn." : "uni."
+        var fields = try [LogField(prefix + "mode", .string(mode)), LogField(prefix + "at", .string(event.text("at"))),
+                          LogField(prefix + "sequence", .string(event.text("sequence")))]
         while index < rows.count {
             let name = rows[index][0]
             if name.isEmpty {
                 guard arguments.count < 32 else { throw InputFailure.invalid }
                 arguments.append(try value(named: false, depth: 0))
             } else {
-                guard fields.count < 64, !name.hasPrefix("uni.") else { throw InputFailure.invalid }
+                guard fields.count < 64, !name.hasPrefix(prefix) else { throw InputFailure.invalid }
                 fields.append(try LogField(name, value(named: true, depth: 0)))
             }
         }

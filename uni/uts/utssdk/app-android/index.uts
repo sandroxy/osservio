@@ -1,6 +1,6 @@
-import OsservioUni from "com.sandrox.osservio.uni.OsservioUni"
+import OsservioBinding from "com.sandrox.osservio.bridge.OsservioBinding"
 import { Exchange } from "../interface.uts"
 
 export const exchange : Exchange = (input : string) : string => {
-  return OsservioUni.exchange(UTSAndroid.getUniActivity(), input)
+  return OsservioBinding.exchange(UTSAndroid.getUniActivity(), input)
 }

@@ -1,4 +1,4 @@
-package com.sandrox.osservio.uni;
+package com.sandrox.osservio.bridge;
 
 import android.app.Activity;
 import android.app.Application;
@@ -17,23 +17,31 @@ import org.json.JSONObject;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.locks.ReentrantLock;
-import static com.sandrox.osservio.uni.Command.*;
+import static com.sandrox.osservio.bridge.Command.*;
 
 /** One native composition per account. The JS/UTS caller never waits for the Android UI. */
-public final class OsservioUni {
+public final class OsservioBinding {
     private static final ReentrantLock gate = new ReentrantLock();
     private static final Handler main = new Handler(Looper.getMainLooper());
-    private static volatile OsservioUni active;
+    private static volatile OsservioBinding active;
 
     public static String exchange(Activity activity, String input) {
+        return exchange(activity == null ? null : activity.getApplication(), activity, input, false);
+    }
+
+    public static String exchangeReactNative(Application app, Activity activity, String input) {
+        return exchange(app, activity, input, true);
+    }
+
+    private static String exchange(Application app, Activity activity, String input, boolean reactNative) {
         if (!gate.tryLock()) return reply("busy");
         try {
             Command event = new Command(input);
             if (event.op.equals("init")) {
-                if (activity == null) return reply("unavailable");
+                if (app == null) return reply("unavailable");
                 UUID owner = event.owner();
                 String mode = event.text("mode");
-                require(mode.equals("legacy") || mode.equals("uts") || mode.equals("x"));
+                require(reactNative ? mode.equals("react-native") : mode.equals("legacy") || mode.equals("uts") || mode.equals("x"));
                 require(event.text("lease").isEmpty());
                 event.array("storageKeys");
                 boolean debug = event.flag("debug"), baseline = event.flag("baseline");
@@ -45,9 +53,9 @@ public final class OsservioUni {
                 require(bodyLimit > 0 && bodyLimit <= 65536 && messageLimit > 0 && messageLimit <= 65536);
                 require(duration <= 86400000);
                 if (active == null) {
-                    active = new OsservioUni(activity.getApplication(), owner, mode, event.keys, baseline, debug, duration,
+                    active = new OsservioBinding(app, owner, mode, event.keys, baseline, debug, duration,
                         bodyLimit, messageLimit, materials, floating);
-                    OsservioUni instance = active;
+                    OsservioBinding instance = active;
                     main.post(instance::start);
                 } else {
                     if (!active.owner.equals(owner)) return reply("ownerConflict");
@@ -62,8 +70,8 @@ public final class OsservioUni {
                 active.lease = UUID.randomUUID().toString();
                 return reply("ok", "lease", active.lease);
             }
-            OsservioUni instance = active;
-            if (instance == null || !instance.lease.equals(event.text("lease"))) return reply("stale");
+            OsservioBinding instance = active;
+            if (instance == null || reactNative != instance.mode.equals("react-native") || !instance.lease.equals(event.text("lease"))) return reply("stale");
             return instance.apply(activity, event);
         } catch (IOException | IllegalArgumentException | IllegalStateException e) {
             return reply("invalid");
@@ -102,7 +110,7 @@ public final class OsservioUni {
     private volatile String ui = "hidden", diagnostics = "idle", pathStatus = "pending";
     private InspectorSession inspector;
 
-    private OsservioUni(Application app, UUID owner, String mode, List<String> keys, boolean baseline, boolean debug,
+    private OsservioBinding(Application app, UUID owner, String mode, List<String> keys, boolean baseline, boolean debug,
                         int duration, int bodyLimit, int messageLimit, boolean materials, boolean floating) {
         this.bodyLimit = bodyLimit; this.messageLimit = messageLimit; this.materials = materials; this.floating = floating;
         this.app = app; this.owner = owner; this.mode = mode; this.keys = keys; this.duration = duration;
@@ -120,7 +128,9 @@ public final class OsservioUni {
         paths = new NetworkPathSignals(app, markers);
         reads = new StorageReads(keys);
         storage = keys.isEmpty() ? null : new KeyValueInspection(owner, Collections.singletonList(
-            new KeyValueInspection.Registration(new KeyValueInspection.Domain("uni", "Uni", "uni.getStorage", "Registered keys"), reads)));
+            new KeyValueInspection.Registration(mode.equals("react-native")
+                ? new KeyValueInspection.Domain("rn", "React Native", "Host reader", "Registered keys")
+                : new KeyValueInspection.Domain("uni", "Uni", "uni.getStorage", "Registered keys"), reads)));
         provider = new SystemDiagnostics(app);
         recovery = new SystemDiagnosticRecovery(capture, incidents);
     }

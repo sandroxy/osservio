@@ -1,4 +1,4 @@
-"""Materialize one iOS platform/architecture for local Uni development."""
+"""Materialize one iOS platform/architecture for local framework development."""
 import argparse
 import json
 from pathlib import Path
@@ -25,8 +25,8 @@ def build(frameworks, resources, sdk, arch, legacy, classic_sdk, variant="debug"
     if not objects or not all(obj.suffix == ".o" and product in obj.parents and obj.is_file() for obj in objects):
         raise ValueError("Unexpected SwiftPM object graph")
     modules = {obj.parent.name for obj in objects}
-    if "OsservioUniZIPFoundation.build" not in modules or "ZIPFoundation.build" in modules:
-        raise ValueError("The Uni exporter must use an isolated ZIPFoundation module")
+    if "OsservioBridgeZIPFoundation.build" not in modules or "ZIPFoundation.build" in modules:
+        raise ValueError("The bridge exporter must use an isolated ZIPFoundation module")
     bundle = frameworks / (NAME + ".framework")
     (bundle / "Headers").mkdir(parents=True, exist_ok=True)
     (bundle / "Modules").mkdir(exist_ok=True)
@@ -42,12 +42,12 @@ def build(frameworks, resources, sdk, arch, legacy, classic_sdk, variant="debug"
         includes = ["-I" + str(d) for d in [headers, *sorted(headers.iterdir())] if d.is_dir()]
         module = product / "OsservioModule.o"
         subprocess.run(["xcrun", "--sdk", sdk, "clang", *flags, *includes, "-fobjc-arc", "-F", frameworks,
-                        "-c", ROOT / "legacy/OsservioModule.m", "-o", module], check=True)
+                        "-c", ROOT.parents[1] / "uni/ios/legacy/OsservioModule.m", "-o", module], check=True)
         link.extend([module, "-F", libs, "-framework", "DCUniBase"])
     subprocess.run([*link, *objects], check=True)
     manifest = json.loads((ROOT.parents[1] / "plugin.json").read_text())
     (bundle / "Info.plist").write_bytes(plistlib.dumps(dict(
-        CFBundleExecutable=NAME, CFBundleName=NAME, CFBundleIdentifier="io.github.sandroxy.osservio.uni",
+        CFBundleExecutable=NAME, CFBundleName=NAME, CFBundleIdentifier="io.github.sandroxy.osservio.bridge",
         CFBundleInfoDictionaryVersion="6.0", CFBundlePackageType="FMWK", CFBundleVersion="1",
         CFBundleShortVersionString=manifest["version"], MinimumOSVersion="13.0",
         CFBundleSupportedPlatforms=["iPhoneSimulator" if sdk == "iphonesimulator" else "iPhoneOS"])))

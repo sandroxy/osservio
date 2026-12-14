@@ -1,4 +1,4 @@
-package com.sandrox.osservio.uni;
+package com.sandrox.osservio.bridge;
 
 import com.sandrox.osservio.core.KeyValueInspection;
 import com.sandrox.osservio.core.KeyValueSource;
@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import static com.sandrox.osservio.uni.Command.*;
+import static com.sandrox.osservio.bridge.Command.*;
 
 /** One read at a time on the existing inspection worker. The UI never waits for JS. */
 final class StorageReads implements KeyValueSource {

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { createOsservio } from '../js/client.js'
+import { createOsservio } from '../../bridge/js/client.js'
 import { observeUni } from '../js/observe.js'
 
 function fixture(options = {}) {
@@ -259,4 +259,56 @@ test('preserve repeated authorized response headers in wire order', () => {
   const rows = [['Set-Cookie', 'a=1'], ['Set-Cookie', 'b=2']]
   assert.equal(client.response(handle, 200, [...rows, ['Secret', 'hidden']]).code, 'recorded')
   assert.deepEqual(events.at(-1).headers, rows)
+})
+
+test('a throttled completion cannot strand the last native slot in an automatic observer', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 10000 })
+  const { client, events } = fixture()
+  const handles = Array.from({ length: 64 }, () => client.http('GET', 'https://a.test').handle)
+  for (let i = 0; i < 136; ++i) client.log('debug', 'app', 'sample')
+  assert.equal(client.finish(handles[0], 'completed', false, false).code, 'rateLimited')
+  const before = events.length
+  t.mock.timers.tick(1000)
+  const admitted = client.http('GET', 'https://b.test')
+  assert.equal(admitted.code, 'recorded')
+  assert.equal(events.slice(before).filter(x => x.op === 'abandon').length, 1)
+  assert.equal(events.some(x => x.op === 'finish'), false)
+  assert.equal(client.http('GET', 'https://c.test').code, 'activeLimit')
+  assert.equal(client.abandon(handles[0]).code, 'stale')
+  assert.equal(client.abandon(admitted.handle).code, 'recorded')
+  assert.equal(client.socket('wss://a.test').code, 'recorded')
+})
+
+test('an expired session never releases a token in the replacement session', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 123456 })
+  const { client, events, state } = fixture()
+  const socket = client.socket('wss://a.test').handle
+  for (let i = 0; i < 199; ++i) client.marker('probe', 'sample')
+  assert.equal(client.socketEvent(socket, 'closed', 1000).code, 'rateLimited')
+  t.mock.timers.tick(1001)
+  state.session = randomUUID()
+  assert.equal(client.socket('wss://b.test').code, 'recorded')
+  assert.equal(client.socketMessage(socket, 'incoming', 'late').code, 'stale')
+  assert.equal(events.some(x => x.op === 'socketEvent'), false)
+})
+
+test('asynchronous storage rejects a stale ticket before policy or value transfer', async () => {
+  let reply, processed = 0
+  const { client, state, events } = fixture({
+    storageKeys: ['key'], processField: (name, value) => { processed++; return value }
+  })
+  state.key = 'key'
+  state.ticket = randomUUID()
+  const pending = client.serviceStorageAsync(() => new Promise(resolve => { reply = resolve }))
+  assert.equal((await client.serviceStorageAsync(() => 1)).code, 'busy')
+  state.ticket = randomUUID()
+  reply('stale secret')
+  assert.equal((await pending).code, 'stale')
+  assert.equal(processed, 0)
+  assert.equal(events.some(x => x.op === 'value'), false)
+  await client.serviceStorageAsync(async () => '')
+  assert.equal(events.at(-1).kind, 'string')
+  assert.equal(events.at(-1).text, '')
+  await client.serviceStorageAsync(async () => { throw Error('failed') })
+  assert.equal(events.at(-1).kind, 'unavailable')
 })

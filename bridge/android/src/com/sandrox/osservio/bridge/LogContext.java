@@ -1,9 +1,9 @@
-package com.sandrox.osservio.uni;
+package com.sandrox.osservio.bridge;
 
 import com.sandrox.osservio.core.*;
 import java.util.ArrayList;
 import java.util.List;
-import static com.sandrox.osservio.uni.Command.require;
+import static com.sandrox.osservio.bridge.Command.require;
 
 /** Read bounded rows in pre-order, preserving duplicate names and signed integers exactly. */
 final class LogContext {
@@ -20,16 +20,17 @@ final class LogContext {
     private LogDetails details(Command event, String mode, String message) {
         List<LogValue> arguments = new ArrayList<>();
         List<LogField> fields = new ArrayList<>();
-        fields.add(new LogField("uni.mode", LogValue.string(mode)));
-        fields.add(new LogField("uni.at", LogValue.string(event.text("at"))));
-        fields.add(new LogField("uni.sequence", LogValue.string(event.text("sequence"))));
+        String prefix = mode.equals("react-native") ? "rn." : "uni.";
+        fields.add(new LogField(prefix + "mode", LogValue.string(mode)));
+        fields.add(new LogField(prefix + "at", LogValue.string(event.text("at"))));
+        fields.add(new LogField(prefix + "sequence", LogValue.string(event.text("sequence"))));
         while (index < rows.size()) {
             String name = rows.get(index)[0];
             if (name.isEmpty()) {
                 require(arguments.size() < 32);
                 arguments.add(value(false, 0));
             } else {
-                require(fields.size() < 64 && !name.startsWith("uni."));
+                require(fields.size() < 64 && !name.startsWith(prefix));
                 fields.add(new LogField(name, value(true, 0)));
             }
         }

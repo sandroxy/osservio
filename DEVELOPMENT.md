@@ -26,11 +26,16 @@ exporter, with cancellable preparation and stale-callback rejection.
 The Uni adapter connects three App integration modes to these modules.
 See the [integration guide](uni/README-EN.md). Run `node --test uni/tests/*.test.js`
 for client behavior and `.work/protocol/bin/python -B uni/tests/test_commands.py`
-for [command format](uni/command.schema.json) conformance using the protocol
+for [command format](bridge/command.schema.json) conformance using the protocol
 dependencies below. The local command revision is independent of incident export
 revisions. Build the relevant Android and iOS development inputs with
 `uni/prepare.py` and exercise the corresponding source consumers in the integration
 repository. Record the runtime, architecture and actual exercised paths separately.
+The platform transports enter the shared implementation in `bridge/` with
+a fixed adapter identity. To test lease lifetime, expiry and storage callbacks,
+run `xcodebuild -scheme OsservioBridge -destination "platform=iOS Simulator,id=$SIMULATOR_ID" test`
+from `bridge/ios` on a selected simulator. The integration repository supplies
+the Android instrumentation checks for the same binding.
 No artifacts have been published.
 
 ## Sources of truth

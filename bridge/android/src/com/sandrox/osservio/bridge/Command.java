@@ -1,4 +1,4 @@
-package com.sandrox.osservio.uni;
+package com.sandrox.osservio.bridge;
 
 import android.util.JsonReader;
 import android.util.JsonToken;

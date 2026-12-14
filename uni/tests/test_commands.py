@@ -12,7 +12,7 @@ HERE = Path(__file__).resolve().parent
 class Commands(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        schema = json.loads((HERE.parent / "command.schema.json").read_text())
+        schema = json.loads((HERE.parents[1] / "bridge/command.schema.json").read_text())
         Draft202012Validator.check_schema(schema)
         cls.validator = Draft202012Validator(schema)
         cls.frames = json.loads(subprocess.check_output(["node", str(HERE / "commands.js")]))
@@ -32,7 +32,7 @@ class Commands(unittest.TestCase):
 
     def test_compatibility_and_limits(self):
         init = self.frame("init")
-        for mode in ("legacy", "uts", "x"):
+        for mode in ("legacy", "uts", "x", "react-native"):
             self.validator.validate(dict(init, mode=mode))
         for change in ({"v": 1}, {"v": "2"}, {"lease": init["owner"]}, {"mode": "web"}, {"debug": 1},
                        {"durationMillis": 86400001}, {"storageKeys": ["x", "x"]}, {"extra": True}):

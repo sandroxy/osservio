@@ -18,7 +18,7 @@ def build(destination, classic_sdk, legacy, variant):
     subprocess.run([str(NATIVE / "gradlew"), "--max-workers=3", "-q",
                     *[f":{module}:assemble{variant.capitalize()}" for module in modules]], cwd=NATIVE, check=True)
     artifacts = [NATIVE / name / "build/outputs/aar" / f"{name}-{variant}.aar" for name in modules]
-    sources = sorted((ROOT / "src").rglob("*.java"))
+    sources = sorted((ROOT.parents[1] / "bridge/android/src").rglob("*.java"))
     libraries = artifacts.copy()
     if legacy:
         libraries.append(classic_sdk / "SDK/libs/uniapp-v8-release.aar")

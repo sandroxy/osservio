@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Osservio Uni client command, revision 1",
+  "title": "Osservio framework client command, revision 1",
   "$comment": "Client output contract. Both readers also bound frame length, header totals and UTF-16 units. Session, token and lifecycle checks require live native state.",
   "type": "object",
   "maxProperties": 24,
@@ -70,7 +70,7 @@
       "required": ["mode", "owner", "debug", "baseline", "durationMillis", "storageKeys"],
       "properties": {
         "op": { "const": "init" },
-        "mode": { "enum": ["legacy", "uts", "x"] },
+        "mode": { "enum": ["legacy", "uts", "x", "react-native"] },
         "owner": { "$ref": "#/$defs/id" },
         "debug": { "type": "boolean" },
         "baseline": { "type": "boolean" },

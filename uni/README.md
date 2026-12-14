@@ -44,7 +44,7 @@ const task = observed.request({ url: endpoint, success: onSuccess, fail: onFailu
 
 在宿主已有的回调、Promise 或任务对象上继续处理业务。通过 `observed.request`、`uploadFile`、`downloadFile` 和 `connectSocket` 发起需要观察的操作。使用 `observed.send(task, options)` 观察发送提交和可用的结果回调，用 `observed.close(task, options)` 观察关闭请求。直接使用原始方法的调用不会被全局拦截。接收消息需要 SocketTask 的独立监听接口。发送提交不证明对端收到。HTTP 503 保留为响应。仅明确的取消、超时回调能证明相应结果。解析过的对象、文件路径和流不作为原始正文。
 
-成功回调没有有效状态码时只结束观察。读取选项或回调参数遇到访问器、代理异常等限制时，观察器放弃相应观察，保留业务调用。可通过 `observed.inspectionErrors` 查看这类检查异常的累计次数。使用 `client.status()` 查看客户端丢弃次数及最近原因。每秒最多提交 200 个观测动作，同时最多保留 64 个网络句柄。每帧最多 32,768 个 UTF-16 代码单元，正文单次最多 8,192 个。达到上限时检查返回码，避免把部分数据标记成完整正文。
+成功回调没有有效状态码时只结束观察。读取选项或回调参数遇到访问器、代理异常等限制时，观察器放弃相应观察，保留业务调用。可通过 `observed.inspectionErrors` 查看这类检查异常的累计次数。使用 `client.status()` 查看客户端丢弃次数及最近原因。每秒最多提交 200 个观测动作，同时最多保留 64 个网络句柄。每帧最多 32,768 个 UTF-16 代码单元，正文单次最多 8,192 个。达到上限时检查返回码，避免把部分数据标记成完整正文。结束动作遇到限流或桥接忙碌时，后续每次开始新的网络观察最多回收一个未结束的同会话句柄，不重放丢失的内容。
 
 ## Vapor
 
@@ -84,6 +84,6 @@ client.marker('checkout', 'sensitive', true, true)
 
 - JS 的最后一个日志参数和 Vapor 的 `LogContext` 接受相同的上下文行。Vapor 使用 `functionName`、`domain` 和 `errorCode`。每行为名称、类型、文本值。顶层空名表示位置参数，其他名称为属性，`uni.` 前缀保留。按先序排列，`object` 和 `array` 后跟指定个数的直接子项，对象子项必须有名称，数组子项必须为空名。`integer` 使用十进制有符号 64 位整数，另支持 `string`、`number`、`boolean` 和空值文本为 `''` 的 `null`。最多 128 行、8 层嵌套、共 8192 个 UTF-16 代码单元。私密日志省略上下文和错误，私密标记只传占位正文，分类仍然可见。
 - `response` 的第四个参数可传最终 URL。JS 的 `finish` 第六个参数为 `{ metrics, error }`，Vapor 将两项分开传入。阶段使用毫秒偏移字符串，例如 `[['dns','0','12'],['connect','12','']]`，空结束时间表示未观察到。由宿主提交实际可用的阶段、协议、缓存和连接复用信息，框架没有提供时留空。JS 头字段可传对象或有序二元数组。
-- 在 `socketEvent` 第四个参数中传入握手响应头、状态码、关闭原因或故障详情。提交或排队的消息返回 `messageId`，仅在同一连接中用 `socketResult(handle, messageId, outcome, failure, error)` 回填 `sent`、`failed` 或 `unobserved`。最多关联最近 128 个待定结果。详见[命令约定](command.schema.json)。
+- 在 `socketEvent` 第四个参数中传入握手响应头、状态码、关闭原因或故障详情。提交或排队的消息返回 `messageId`，仅在同一连接中用 `socketResult(handle, messageId, outcome, failure, error)` 回填 `sent`、`failed` 或 `unobserved`。最多关联最近 128 个待定结果。详见[命令约定](../bridge/command.schema.json)。
 - `statistics()` 返回各来源的原生操作计数，十进制字符串保留精度。不要和客户端的丢弃数相加。通过 `status().recovery` 区分等待、完成和来源失败，检查实际保存数与限制。
 - iOS 14 起可用 `setMetricKit(true)` 订阅后续诊断，传入 `false` 或释放客户端停止订阅。iOS 宿主须先评估已有崩溃处理器与进程级影响，才可显式调用 `installSignalRecorder()`。安装成功后进程内持续生效，释放客户端不会卸载处理器。后续启动用 `recoverSignals()` 单独读取已保存的报告，检查 `status()` 的 `signalRecorder`、`signalRecovery`、`metricKit` 和 `delivery`。Android 对这三个 Apple 专属操作返回 `unsupported`。

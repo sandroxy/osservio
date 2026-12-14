@@ -7,13 +7,20 @@ import OsservioExport
 import OsservioUI
 
 /// The synchronous port does not dispatch synchronously onto the main queue.
-@objc(OsservioUni)
-public final class OsservioUni: NSObject {
+@objc(OsservioBinding)
+public final class OsservioBinding: NSObject {
     private static let gate = NSLock()
     private static var active: Binding?
 
     @objc(exchange:)
     public static func exchange(_ input: String) -> String {
+        exchange(input, reactNative: false)
+    }
+    @objc(exchangeReactNative:)
+    public static func exchangeReactNative(_ input: String) -> String {
+        exchange(input, reactNative: true)
+    }
+    private static func exchange(_ input: String, reactNative: Bool) -> String {
         guard gate.try() else { return reply("busy") }
         defer { gate.unlock() }
         do {
@@ -21,7 +28,7 @@ public final class OsservioUni: NSObject {
             if event.op == "init" {
                 let mode = try event.text("mode"), keys = try event.keys(), duration = try event.number("durationMillis")
                 let baseline = try event.flag("baseline"), debug = try event.flag("debug")
-                guard let owner = UUID(uuidString: try event.text("owner")), ["legacy", "uts", "x"].contains(mode),
+                guard let owner = UUID(uuidString: try event.text("owner")), (reactNative ? mode == "react-native" : ["legacy", "uts", "x"].contains(mode)),
                       try event.text("lease").isEmpty, duration <= 86400000 else { throw InputFailure.invalid }
                 if event.has("floatingMaterial") { return reply("unsupported") }
                 let bodyLimit = event.has("bodyByteLimit") ? try event.number("bodyByteLimit") : 16384
@@ -47,7 +54,7 @@ public final class OsservioUni: NSObject {
                 binding.lease = UUID().uuidString
                 return reply("ok", ["lease": binding.lease])
             }
-            guard let binding = active, binding.lease == (try event.text("lease")) else { return reply("stale") }
+            guard let binding = active, reactNative == (binding.mode == "react-native"), binding.lease == (try event.text("lease")) else { return reply("stale") }
             if event.op == "dispose" {
                 guard binding.capture.close() else { return reply("busy") }
                 active = nil
@@ -130,11 +137,13 @@ private final class Binding: @unchecked Sendable {
             socket: WebSocketRecorder(sink: sockets, captureController: capture, privacy: WebSocketPrivacyPolicy(messageByteLimit: messageLimit)))
         reads = StorageReads(keys: keys)
         storage = keys.isEmpty ? nil : try KeyValueInspection(owner: owner, registrations: [
-            .init(domain: .init(id: "uni", name: "Uni", backend: "uni.getStorage", scope: "Registered keys"), source: reads)
+            .init(domain: mode == "react-native"
+                ? .init(id: "rn", name: "React Native", backend: "Host reader", scope: "Registered keys")
+                : .init(id: "uni", name: "Uni", backend: "uni.getStorage", scope: "Registered keys"), source: reads)
         ])
         guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
               let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { throw InputFailure.unavailable }
-        let account = "Osservio/Uni/" + owner.uuidString
+        let account = (mode == "react-native" ? "Osservio/ReactNative/" : "Osservio/Uni/") + owner.uuidString
         history = try SQLiteBreadcrumbStore(directory: support.appendingPathComponent(account + "/Breadcrumbs"))
         incidents = try SQLiteIncidentStore(directory: support.appendingPathComponent(account + "/Incidents"))
         exporter = try IncidentFileExporter(directory: caches.appendingPathComponent(account + "/Exports"))

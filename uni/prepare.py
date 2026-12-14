@@ -3,9 +3,12 @@ import argparse
 import json
 from pathlib import Path
 import shutil
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from android.build import build as android
-from ios.build import build as ios, BUNDLES
+from bridge.ios.build import build as ios, BUNDLES
 
 ROOT = Path(__file__).resolve().parent
 PLUGIN = "Sandrox-Osservio"
@@ -37,7 +40,8 @@ def prepare(mode, sdk, classic, output):
         android_libs = output / "utssdk/app-android/libs"
         frameworks = output / "utssdk/app-ios/Frameworks"
         resources = output / "utssdk/app-ios/Resources"
-    shutil.copytree(ROOT / "js", output / "js_sdk")
+    shutil.copytree(ROOT.parent / "bridge/js", output / "js_sdk")
+    shutil.copytree(ROOT / "js", output / "js_sdk", dirs_exist_ok=True)
     if not legacy:
         shutil.copyfile(ROOT / "uts/client.uts", output / "js_sdk/client.uts")
     android(android_libs, classic / "android", legacy, "debug")

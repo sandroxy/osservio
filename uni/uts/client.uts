@@ -49,6 +49,7 @@ export class Osservio {
   private disposed : boolean = false
   private dropped : number = 0
   private lastDrop : string = ''
+  private unfinished : string[][] = []
 
   private drop(code : string) : UTSJSONObject {
     this.dropped = Math.min(2147483647, this.dropped + 1)
@@ -130,11 +131,41 @@ export class Osservio {
   recoverDiagnostics() : UTSJSONObject { return this.call('diagnostics', {}) }
   dispose() : UTSJSONObject {
     const result = this.call('dispose', {})
-    if (result.getString('code') == 'ok' || result.getString('code') == 'stale') this.disposed = true
+    if (result.getString('code') == 'ok' || result.getString('code') == 'stale') {
+      this.unfinished = []
+      this.disposed = true
+    }
     return result
   }
 
+  // Store only identifiers. A later network start may release one unobserved
+  // terminal token, without replaying any dropped message or completion.
+  private retireOne(session : string) {
+    if (this.unfinished.length == 0 || this.count >= 200) return
+    const item = this.unfinished[0]
+    this.unfinished.splice(0, 1)
+    if (session != item[0]) return
+    this.count++
+    const input : UTSJSONObject = { session, token: item[1] }
+    if (item[2] == 'socketEvent') input['kind'] = 'observationEnded'
+    const reply = this.call(item[2], input)
+    if (['busy', 'transportError', 'invalidReply'].includes(reply.getString('code') ?? 'invalidReply')) this.unfinished.push(item)
+  }
   private record(op : string, fields : UTSJSONObject, handle : Observation | null) : UTSJSONObject {
+    const result = this.submit(op, fields, handle)
+    if (handle != null && handle.token.length == 36 && handle.session.length == 36 &&
+      ['rateLimited', 'busy', 'transportError', 'invalidReply'].includes(result.getString('code') ?? 'invalidReply')) {
+      const socketEnd = op == 'socketEvent' && ['closed', 'failed', 'cancelRequested', 'cancelled', 'observationEnded'].includes(fields.getString('kind') ?? '')
+      if (socketEnd || op == 'finish' || op == 'abandon') {
+        if (this.unfinished.length < 64 && !this.unfinished.some((item : string[]) : boolean => item[1] == handle.token)) {
+          this.unfinished.push([handle.session, handle.token, socketEnd ? 'socketEvent' : 'abandon'])
+        }
+      }
+    }
+    return result
+  }
+  private submit(op : string, fields : UTSJSONObject, handle : Observation | null) : UTSJSONObject {
+    if (this.disposed) return { code: 'closed' }
     const now = Date.now()
     if (now < this.windowStart || now - this.windowStart >= 1000) {
       this.windowStart = now
@@ -152,6 +183,7 @@ export class Osservio {
       if (handle.session != session || handle.token.length != 36) return { code: 'stale' }
       fields['token'] = handle.token
     }
+    if (op == 'http' || op == 'socket') this.retireOne(session)
     fields['session'] = session
     const result = this.call(op, fields)
     if (result.getString('code') != 'recorded') return this.drop(result.getString('code') ?? 'invalidReply')

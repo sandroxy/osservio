@@ -2,7 +2,7 @@ import { logContext, errorFields, httpMetrics } from './evidence.js'
 
 // One owner per native process. Only primitive, policy-processed observations cross this port.
 const levels = ['debug', 'info', 'warning', 'error']
-const modes = ['legacy', 'uts', 'x']
+const modes = ['legacy', 'uts', 'x', 'react-native']
 const limits = { frame: 32768, value: 8192, header: 4096, headers: 32, perSecond: 200 }
 const reject = code => ({ code })
 const isText = (v, limit) => typeof v === 'string' && v.length <= limit && !/[\ud800-\udbff](?![\udc00-\udfff])|(?:^|[^\ud800-\udbff])[\udc00-\udfff]/.test(v)
@@ -28,6 +28,25 @@ export function createOsservio(exchange, options) {
   const keys = storageKeys.slice()
   let lease = '', closed = false, sequence = 0, start = 0, count = 0, dropped = 0, lastDrop = ''
   const pending = new Map()
+  // Keep only opaque handles, never bodies. An automatic callback cannot retry
+  // a throttled completion. Reclaim at most one slot per new network start.
+  const unfinished = new Set()
+  function forget(handle) {
+    pending.delete(handle)
+    unfinished.delete(handle)
+  }
+  function retireOne() {
+    const handle = unfinished.values().next().value
+    if (!handle || count >= limits.perSecond) return
+    count++
+    const fields = { session: handle.session, token: pending.get(handle) }
+    const result = handle.kind === 'http' ? send('abandon', fields) :
+      send('socketEvent', { ...fields, kind: 'observationEnded' })
+    if (['busy', 'transportError', 'invalidReply'].includes(result.code)) {
+      unfinished.delete(handle)
+      unfinished.add(handle)
+    } else forget(handle)
+  }
   function drop(code) {
     dropped = Math.min(2147483647, dropped + 1)
     lastDrop = code
@@ -102,7 +121,11 @@ export function createOsservio(exchange, options) {
     if (state.code !== 'ok') return drop(state.code)
     if (state.capture !== 'detailed' && !(baselineOK && state.capture === 'baseline')) return reject('inactive')
     if (!id.test(state.session)) return drop('invalidReply')
-    for (const item of pending.keys()) if (item.session !== state.session) pending.delete(item)
+    for (const item of pending.keys()) if (item.session !== state.session) forget(item)
+    if (op === 'http' || op === 'socket') {
+      retireOne()
+      if (pending.size >= 64) return drop('activeLimit')
+    }
     if (token && (state.session !== token.session || !pending.has(token))) return reject('stale')
     try {
       const data = build()
@@ -122,16 +145,37 @@ export function createOsservio(exchange, options) {
   function terminal(handle, op, make, done) {
     if (!pending.has(handle)) return reject('stale')
     const result = observe(op, make, handle)
-    if (done && !['busy', 'invalid', 'tooLarge', 'omitted'].includes(result.code)) pending.delete(handle)
+    if (done && pending.has(handle)) {
+      if (['rateLimited', 'busy', 'transportError', 'invalidReply'].includes(result.code)) unfinished.add(handle)
+      else if (!['invalid', 'tooLarge', 'omitted'].includes(result.code)) forget(handle)
+    }
     return result
   }
   function startNetwork(op, url, inputHeaders, method) {
     return observe(op, () => {
-      if (pending.size >= 64) return null
       const clean = field('url', url, 4096)
       if (!clean) return null
       return { url: clean, headers: headers(inputHeaders), method }
     })
+  }
+  let reading = false
+  function storageRequest() {
+    const next = send('read')
+    if (next.code !== 'ok') return next
+    if (!keys.includes(next.key) || typeof next.ticket !== 'string' || !id.test(next.ticket)) return drop('invalidReply')
+    return next
+  }
+  function storageReply(next, read) {
+    const reply = (kind, text) => send('value', { ticket: next.ticket, kind, text })
+    try {
+      const value = read(next.key)
+      if (value === undefined) return reply('missing')
+      if (!['string', 'boolean', 'number'].includes(typeof value) ||
+        (typeof value === 'number' && !Number.isFinite(value))) return reply('unsupported')
+      if (typeof value === 'string' && value.length > limits.value) return reply('tooLarge')
+      const text = field('storage.' + next.key, String(value))
+      return text === undefined ? reply('unsupported') : reply(typeof value === 'string' || text !== String(value) ? 'string' : typeof value, text)
+    } catch { return reply('unavailable') }
   }
   return Object.freeze({
     status,
@@ -218,25 +262,36 @@ export function createOsservio(exchange, options) {
           (outcome === 'failed' ? !failures.includes(failure) : failure !== undefined || error != null)) return reject('invalid')
       return terminal(handle, 'socketResult', () => ({ messageId, outcome, failure, ...errorFields(error, field) }), false)
     },
-    // Poll only while a storage domain is registered. The native worker waits for one selected key.
+    // Poll only when the inspector requests a registered key.
     serviceStorage(read) {
-      const next = send('read')
-      if (next.code !== 'ok' || !next.key) return next
-      if (!keys.includes(next.key) || typeof next.ticket !== 'string' || !id.test(next.ticket)) return drop('invalidReply')
-      const reply = (kind, text) => send('value', { ticket: next.ticket, kind, text })
+      const next = storageRequest()
+      return next.code === 'ok' ? storageReply(next, read) : next
+    },
+    async serviceStorageAsync(read) {
+      if (reading) return reject('busy')
+      const next = storageRequest()
+      if (next.code !== 'ok') return next
+      reading = true
+      let timer
       try {
-        const value = read(next.key)
-        if (value === undefined) return reply('missing')
-        if (!['string', 'boolean', 'number'].includes(typeof value) ||
-          (typeof value === 'number' && !Number.isFinite(value))) return reply('unsupported')
-        if (typeof value === 'string' && value.length > limits.value) return reply('tooLarge')
-        const text = field('storage.' + next.key, String(value))
-        return text === undefined ? reply('unsupported') : reply(typeof value === 'string' || text !== String(value) ? 'string' : typeof value, text)
-      } catch { return reply('unavailable') }
+        const timeout = new Promise((_, fail) => {
+          timer = setTimeout(() => fail(new Error('storage deadline')), 1500)
+        })
+        const value = await Promise.race([read(next.key), timeout])
+        const current = storageRequest()
+        if (current.code !== 'ok') return current.code === 'idle' ? reject('stale') : current
+        if (current.ticket !== next.ticket || current.key !== next.key) return reject('stale')
+        return storageReply(next, () => value)
+      } catch {
+        return send('value', { ticket: next.ticket, kind: 'unavailable' })
+      } finally {
+        clearTimeout(timer)
+        reading = false
+      }
     },
     dispose() {
       const result = send('dispose')
-      if (result.code === 'ok' || result.code === 'stale') { pending.clear(); closed = true }
+      if (result.code === 'ok' || result.code === 'stale') { pending.clear(); unfinished.clear(); closed = true }
       return result
     }
   })

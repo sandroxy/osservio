@@ -1,6 +1,6 @@
-import { OsservioUni } from "OsservioBridge"
+import { OsservioBinding } from "OsservioBridge"
 import { Exchange } from "../interface.uts"
 
 export const exchange : Exchange = (input : string) : string => {
-  return OsservioUni.exchange(input)
+  return OsservioBinding.exchange(input)
 }

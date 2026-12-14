@@ -1,4 +1,4 @@
-package com.sandrox.osservio.uni;
+package com.sandrox.osservio.bridge;
 
 import com.sandrox.osservio.core.CaptureStatistics;
 import com.sandrox.osservio.core.DiagnosticRecoveryReceipt;
@@ -6,7 +6,7 @@ import com.sandrox.osservio.core.SystemDiagnosticRecovery;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.json.JSONObject;
-import static com.sandrox.osservio.uni.Command.*;
+import static com.sandrox.osservio.bridge.Command.*;
 
 final class CaptureReport {
     private CaptureReport() { }

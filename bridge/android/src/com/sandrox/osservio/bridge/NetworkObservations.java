@@ -1,4 +1,4 @@
-package com.sandrox.osservio.uni;
+package com.sandrox.osservio.bridge;
 
 import com.sandrox.osservio.core.HTTPEvent;
 import com.sandrox.osservio.core.HTTPRecorder;
@@ -15,7 +15,7 @@ import com.sandrox.osservio.core.HTTPMetrics;
 import com.sandrox.osservio.core.NetworkError;
 import java.util.HashMap;
 import java.util.Map;
-import static com.sandrox.osservio.uni.Command.*;
+import static com.sandrox.osservio.bridge.Command.*;
 
 /** Opaque recorder tokens, scoped to the current capture session and runtime binding. */
 final class NetworkObservations {

@@ -14,8 +14,9 @@ let package = Package(
             .product(name: "OsservioUI", package: "Osservio"),
             // DCloud also links ZIPFoundation. Give the exporter's Swift classes distinct runtime names.
             .product(name: "OsservioExport", package: "Osservio",
-                     moduleAliases: ["ZIPFoundation": "OsservioUniZIPFoundation"]),
+                     moduleAliases: ["ZIPFoundation": "OsservioBridgeZIPFoundation"]),
             .product(name: "OsservioCrash", package: "Osservio")
-        ])
+        ]),
+        .testTarget(name: "OsservioBridgeTests", dependencies: ["OsservioBridge"])
     ]
 )
