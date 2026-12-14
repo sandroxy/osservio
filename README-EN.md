@@ -10,7 +10,7 @@ Native Android and iOS source integrations include logs, HTTP, WebSocket,
 runtime context, problem snapshots, failure-evidence recovery and native
 inspection. No SDK artifacts have been published. OS coverage and prerequisites
 differ between platforms; see [native capability coverage](doc/native-capabilities.md).
-React Native, Uni and Flutter adapters are not implemented.
+The [Uni development package](uni/README-EN.md) supports source integration via a classic native plugin, classic UTS or uni-app x Vapor. React Native and Flutter adapters are not implemented.
 
 The inspector trusts the local operator authorized by the host. While debugging
 is enabled, observed parameters, headers (including authentication tokens),
@@ -128,11 +128,10 @@ same evidence contract; it does not provide the corresponding native crash
 recorder on Android.
 
 The SDK does not automatically capture system logs or install crash handlers.
-Global network interception and framework adapters are not implemented.
-Network observation covers only explicitly integrated methods; see
-[network coverage](doc/network-integration.md). Core behavior and
-native interaction will be refined on Android and iOS before expanding to React
-Native, Uni, and Flutter.
+Network observation covers only explicitly integrated methods. See
+[native network coverage](doc/network-integration.md) and [Uni integration](uni/README-EN.md).
+Uni shares the native inspector and archives. Framework logs and network
+operations require explicit instrumentation.
 
 Source integration: [Android](native/android/README.md) ·
 [iOS](native/ios/README.md) · [Logging behavior and limits](doc/logging.md) ·

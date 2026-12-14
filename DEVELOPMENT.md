@@ -23,8 +23,12 @@ Optional Export modules encode a frozen snapshot into portable metadata and
 payload JSON documents and prepare temporary ZIP files on a bounded worker.
 Native saved-snapshot views offer system sharing when the host supplies an
 exporter, with cancellable preparation and stale-callback rejection.
-Current work is native only; framework adapters follow
-native behavior and interaction validation. No artifacts have been published.
+The Uni adapter connects three App integration modes to these modules.
+See the [integration guide](uni/README-EN.md). Run `node --test uni/tests/*.test.js`
+for the client contracts. Build the relevant Android and iOS development inputs with
+`uni/prepare.py` and exercise the corresponding source consumers in the integration
+repository. Record the runtime, architecture and actual exercised paths separately.
+No artifacts have been published.
 
 ## Sources of truth
 
@@ -316,8 +320,8 @@ Report what ran, what it proves, and what still requires device or integration
 verification. Do not report an unavailable command as passing.
 
 Consumer hosts are maintained in the integration repository and consume local
-sources through its development entry point. Do not add placeholder hosts or
-framework adapters here. Acceptance must cover capture versus visibility, view
+sources through its development entry point. Keep consumer code in that repository
+and SDK adapters in this one. Acceptance must cover capture versus visibility, view
 pause versus capture stop, loss and truncation, long sessions, constrained-device
 performance, localization, large text, keyboard and safe areas, appearance,
 navigation, and host lifecycle.

@@ -90,7 +90,7 @@ state errors. Host readiness/navigation markers and explicit problem snapshots
 can provide evidence for these cases. Automatic original Java/Kotlin exception
 stacks and Objective-C throw stacks are also not provided.
 
-Framework collectors for React Native, Uni and Flutter are not implemented.
+Uni uses the [explicit framework bridge](../uni/README-EN.md) to supply host observations. React Native and Flutter collectors are not implemented.
 Request replay/mocking, traffic alteration, screenshots or screen recording,
 unrestricted storage/object inspection, remote control and a diagnostics backend
 are outside the current native modules. Local inspection requires no account or

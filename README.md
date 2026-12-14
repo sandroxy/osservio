@@ -4,7 +4,7 @@
 
 Osservio 致力于为多平台宿主 App 提供应用内调试与诊断能力，覆盖开发联调、测试验收、正式运行中的现场排障，以及故障发生后的信息回溯。
 
-目前可从源码接入 Android 与 iOS，包含日志、HTTP、WebSocket、运行环境、问题快照、故障证据恢复与原生查看界面，尚未发布 SDK 制品。两端的系统采集范围与前提条件不同，详见[原生能力覆盖](doc/native-capabilities.md)；React Native、Uni 和 Flutter 适配尚未实现。
+目前可从源码接入 Android 与 iOS，包含日志、HTTP、WebSocket、运行环境、问题快照、故障证据恢复与原生查看界面，尚未发布 SDK 制品。两端的系统采集范围与前提条件不同，详见[原生能力覆盖](doc/native-capabilities.md)；[Uni 源码开发包](uni/README.md)提供经典原生插件、经典 UTS 和 uni-app x Vapor 三个入口。React Native 和 Flutter 尚未接入。
 
 调试界面信任宿主允许进入的本机操作者。开启调试后，默认可读取采集范围内的请求参数、请求头（包括 Token）、文本正文和 Socket 消息；宿主仍可按需省略或处理。保存快照时可单独选择正文。即使未附正文，所选请求的参数和请求头仍可能随快照分享。账户隔离、容量上限及系统诊断边界见[数据策略](doc/data-policy.md)。
 
@@ -31,7 +31,7 @@ Android 12 起，还可从系统原生崩溃记录中提取受限的地址堆栈
 
 可选 iOS `OsservioCrash` 模块支持显式安装致命信号记录器，并在后续启动中读取有界的待恢复文件。记录遵循基础采集与详细会话开关；安装与界面可见性独立。遇到调试器或其他处理器冲突时会明确拒绝安装，旧报告仍可读取。报告保留原始时间、信号、调用栈地址及二进制标识，可接入问题档案、恢复去重、原生查看和导出流程；地址尚未解析为函数名。它不覆盖 SIGKILL、看门狗或内存不足终止，也不提供原始 Objective-C 异常抛出栈。详见 [Apple 致命信号证据说明](doc/crash-evidence.md)。Java 侧模型支持同一份证据契约，不代表 Android 已具备对应的原生崩溃记录器。
 
-目前不会自动截获系统日志或安装崩溃处理器，也没有全局网络拦截或框架适配器。网络观察只覆盖显式接入的方法，具体差异见[网络覆盖说明](doc/network-integration.md)。先打磨原生双端的核心能力与交互体验，再扩展 React Native、Uni 和 Flutter。
+目前不会自动截获系统日志或安装崩溃处理器。网络观察只覆盖显式接入的方法，详见[原生网络覆盖说明](doc/network-integration.md)和 [Uni 接入边界](uni/README.md)。Uni 共用原生调试器与存档，框架层的日志和网络活动需要单独接入。
 
 源码接入说明：[Android](native/android/README.md) · [iOS](native/ios/README.md) · [日志行为与限制](doc/logging.md) · [HTTP 观察契约](doc/http.md)。这些详细说明目前为英文。原生构建、自动化测试与设备体验验收是不同的验证层次；当前实现和默认资源限制不代表已经完成生产性能验证。
 

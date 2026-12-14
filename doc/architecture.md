@@ -174,9 +174,11 @@ Shared behavior is expressed through protocol definitions, fixtures, and public
 contracts. A shared C++ or Rust runtime is not an initial requirement. Native UI
 may follow platform conventions while preserving the same inspection semantics.
 
-Implementation currently targets Android and iOS only. Native behavior and
-interaction must be exercised before adding framework adapters or adapter
-prototypes. The log modules share text-boundary fixtures, and Export modules
+The [Uni adapter](../uni/README-EN.md) owns the runtime binding, account selection,
+source policy and bounded commands. One native capture controller gates the inspector
+and the client. A fresh binding replaces the old delivery token without re-enabling
+capture. HTTP and socket observations use explicit host tokens. The application
+chooses one observation layer per operation. The log modules share text-boundary fixtures, and Export modules
 implement the document protocol using platform JSON encoders. Core declares
 `LogSink` and `LogHistory`;
 Store implements them, UI consumes them, and the host wires the concrete store
