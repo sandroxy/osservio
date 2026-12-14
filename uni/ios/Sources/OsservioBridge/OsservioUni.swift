@@ -140,7 +140,8 @@ private final class Binding: @unchecked Sendable {
         exporter = try IncidentFileExporter(directory: caches.appendingPathComponent(account + "/Exports"))
         markers = try BreadcrumbRecorder(sink: history, captureController: capture)
         recovery = SystemDiagnosticRecovery(captureController: capture, archive: incidents)
-        apple = AppleDiagnostics(directory: support.appendingPathComponent(account + "/Signals"), recovery: recovery, capture: capture)
+        apple = AppleDiagnostics(directory: support.appendingPathComponent(account + "/Signals"),
+                                 metricRecovery: recovery, capture: capture, archive: incidents)
     }
 
     @MainActor func start() {

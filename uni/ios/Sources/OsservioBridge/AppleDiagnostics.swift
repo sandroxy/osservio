@@ -6,7 +6,8 @@ import OsservioCrash
 /// A subscription, a one-shot recovery and process-wide handler installation are independent decisions.
 final class AppleDiagnostics: @unchecked Sendable {
     private let lock = NSLock()
-    private let recovery: SystemDiagnosticRecovery
+    private let metricRecovery: SystemDiagnosticRecovery
+    private let signalRecovery: SystemDiagnosticRecovery
     private let capture: CaptureController
     private let directory: URL
     private var closed = false
@@ -17,9 +18,13 @@ final class AppleDiagnostics: @unchecked Sendable {
     private var subscription = "stopped"
     @MainActor private var observer: AnyObject?
 
-    init(directory: URL, recovery: SystemDiagnosticRecovery, capture: CaptureController) {
+    init(directory: URL, metricRecovery: SystemDiagnosticRecovery, capture: CaptureController,
+         archive: any DiagnosticRecoveryArchive) {
         self.directory = directory
-        self.recovery = recovery
+        self.metricRecovery = metricRecovery
+        // Each recovery admits one source at a time. A MetricKit history read
+        // must not consume the signal reader's slot during startup.
+        signalRecovery = SystemDiagnosticRecovery(captureController: capture, archive: archive)
         self.capture = capture
     }
     func status() -> [String: Any] {
@@ -31,6 +36,7 @@ final class AppleDiagnostics: @unchecked Sendable {
         closed = true
         reports = nil
         lock.unlock()
+        signalRecovery.close()
         DispatchQueue.main.async { [self] in
             if #available(iOS 14, *) { (observer as? MetricDiagnosticObserver)?.stop() }
             observer = nil
@@ -52,7 +58,7 @@ final class AppleDiagnostics: @unchecked Sendable {
                     guard let self else { return }
                     switch result {
                     case .success(let batch):
-                        self.recovery.recover(batch) { [weak self] in self?.received(CaptureReport.recovery($0)) }
+                        self.metricRecovery.recover(batch) { [weak self] in self?.received(CaptureReport.recovery($0)) }
                     case .failure(let error):
                         self.received(CaptureReport.recovery(.failure(.source(error))))
                     }
@@ -103,7 +109,7 @@ final class AppleDiagnostics: @unchecked Sendable {
                     }
                 }
             } else {
-                recovery.recover(from: source) { [weak self] outcome in
+                signalRecovery.recover(from: source) { [weak self] outcome in
                     guard let self else { return }
                     self.lock.lock(); defer { self.lock.unlock() }
                     if !self.closed { self.signals = CaptureReport.recovery(outcome) }
