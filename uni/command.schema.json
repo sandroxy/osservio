@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Osservio Uni client command, revision 1",
+  "$comment": "Client output contract. Both readers also bound frame length, header totals and UTF-16 units. Session, token and lifecycle checks require live native state.",
+  "type": "object",
+  "maxProperties": 16,
+  "required": ["v", "op", "lease"],
+  "properties": {
+    "v": { "const": "1" },
+    "op": { "type": "string" },
+    "lease": { "type": "string" }
+  },
+  "if": { "properties": { "op": { "const": "init" } } },
+  "then": { "properties": { "lease": { "const": "" } } },
+  "else": { "properties": { "lease": { "$ref": "#/$defs/id" } } },
+  "unevaluatedProperties": false,
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$" },
+    "label": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "field": { "type": "string", "maxLength": 4096 },
+    "text": { "type": "string", "maxLength": 8192 },
+    "headers": {
+      "type": "array", "maxItems": 32,
+      "items": {
+        "type": "array", "minItems": 2, "maxItems": 2,
+        "prefixItems": [{ "$ref": "#/$defs/label" }, { "$ref": "#/$defs/field" }]
+      }
+    },
+    "observation": {
+      "required": ["session"],
+      "properties": { "session": { "$ref": "#/$defs/id" } }
+    },
+    "continuation": {
+      "$ref": "#/$defs/observation",
+      "required": ["token"],
+      "properties": { "token": { "$ref": "#/$defs/id" } }
+    }
+  },
+  "oneOf": [
+    {
+      "required": ["mode", "owner", "debug", "baseline", "durationMillis", "storageKeys"],
+      "properties": {
+        "op": { "const": "init" },
+        "mode": { "enum": ["legacy", "uts", "x"] },
+        "owner": { "$ref": "#/$defs/id" },
+        "debug": { "type": "boolean" },
+        "baseline": { "type": "boolean" },
+        "durationMillis": { "type": "integer", "minimum": 0, "maximum": 86400000 },
+        "storageKeys": { "type": "array", "maxItems": 32, "uniqueItems": true, "items": { "$ref": "#/$defs/label" } }
+      }
+    },
+    { "properties": { "op": { "enum": ["status", "diagnostics", "show", "hide", "expand", "collapse", "read", "dispose"] } } },
+    {
+      "required": ["enabled"],
+      "properties": { "op": { "enum": ["debug", "baseline"] }, "enabled": { "type": "boolean" } }
+    },
+    {
+      "required": ["ticket", "kind"],
+      "properties": {
+        "op": { "const": "value" },
+        "ticket": { "$ref": "#/$defs/id" },
+        "kind": { "enum": ["missing", "unsupported", "tooLarge", "unavailable", "string", "number", "boolean"] },
+        "text": { "$ref": "#/$defs/text" }
+      },
+      "if": { "properties": { "kind": { "enum": ["string", "number", "boolean"] } } },
+      "then": { "required": ["text"] },
+      "else": { "properties": { "text": { "const": "" } } }
+    },
+    {
+      "$ref": "#/$defs/observation",
+      "required": ["level", "category", "message", "privateText", "at", "sequence"],
+      "properties": {
+        "op": { "const": "log" },
+        "level": { "enum": ["debug", "info", "warning", "error"] },
+        "category": { "$ref": "#/$defs/label" },
+        "message": { "$ref": "#/$defs/field" },
+        "privateText": { "type": "boolean" },
+        "type": { "$ref": "#/$defs/label" },
+        "stack": { "$ref": "#/$defs/field" },
+        "at": { "type": "string", "pattern": "^[0-9]{1,16}$" },
+        "sequence": { "type": "string", "pattern": "^[1-9][0-9]{0,18}$" }
+      },
+      "dependentRequired": { "stack": ["type"] },
+      "if": { "properties": { "privateText": { "const": true } } },
+      "then": { "properties": { "message": { "const": "[private]" }, "type": false, "stack": false } }
+    },
+    {
+      "$ref": "#/$defs/observation",
+      "required": ["category", "message", "retain"],
+      "properties": {
+        "op": { "const": "marker" }, "category": { "$ref": "#/$defs/label" },
+        "message": { "type": "string", "maxLength": 1024 }, "retain": { "type": "boolean" }
+      }
+    },
+    {
+      "$ref": "#/$defs/observation",
+      "required": ["url", "headers"],
+      "properties": {
+        "op": { "enum": ["http", "socket"] }, "url": { "$ref": "#/$defs/field", "minLength": 1 },
+        "headers": { "$ref": "#/$defs/headers" }
+      },
+      "if": { "properties": { "op": { "const": "http" } } },
+      "then": { "required": ["method"], "properties": { "method": { "type": "string", "pattern": "^[A-Z]{1,32}$" } } }
+    },
+    { "$ref": "#/$defs/continuation", "properties": { "op": { "const": "abandon" } } },
+    {
+      "$ref": "#/$defs/continuation",
+      "required": ["direction", "text"],
+      "properties": {
+        "op": { "const": "body" }, "direction": { "enum": ["request", "response"] }, "text": { "$ref": "#/$defs/text" }
+      }
+    },
+    {
+      "$ref": "#/$defs/continuation",
+      "required": ["statusCode", "headers"],
+      "properties": {
+        "op": { "const": "response" }, "statusCode": { "type": "integer", "minimum": 100, "maximum": 599 },
+        "headers": { "$ref": "#/$defs/headers" }
+      }
+    },
+    {
+      "$ref": "#/$defs/continuation",
+      "required": ["state", "requestComplete", "responseComplete"],
+      "properties": {
+        "op": { "const": "finish" }, "state": { "enum": ["completed", "failed", "cancelled"] },
+        "requestComplete": { "type": "boolean" }, "responseComplete": { "type": "boolean" }
+      },
+      "if": { "properties": { "state": { "const": "failed" } } },
+      "then": { "required": ["failure"], "properties": { "failure": { "enum": ["unknown", "transport", "connection", "timeout", "tls"] } } }
+    },
+    {
+      "$ref": "#/$defs/continuation",
+      "required": ["kind"],
+      "properties": {
+        "op": { "const": "socketEvent" }, "kind": { "enum": ["opened", "closed", "failed", "observationEnded"] }
+      },
+      "if": { "properties": { "kind": { "enum": ["closed", "failed"] } } },
+      "then": { "properties": { "closeCode": { "type": "integer", "minimum": 1000, "maximum": 4999 } } }
+    },
+    {
+      "$ref": "#/$defs/continuation",
+      "required": ["direction"],
+      "properties": {
+        "op": { "const": "socketMessage" }, "direction": { "enum": ["incoming", "outgoing"] },
+        "text": { "$ref": "#/$defs/text" }, "bytes": { "type": "integer", "minimum": 0, "maximum": 2147483647 }
+      },
+      "oneOf": [{ "required": ["text"] }, { "required": ["bytes"] }]
+    }
+  ]
+}

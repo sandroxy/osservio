@@ -25,7 +25,10 @@ Native saved-snapshot views offer system sharing when the host supplies an
 exporter, with cancellable preparation and stale-callback rejection.
 The Uni adapter connects three App integration modes to these modules.
 See the [integration guide](uni/README-EN.md). Run `node --test uni/tests/*.test.js`
-for the client contracts. Build the relevant Android and iOS development inputs with
+for client behavior and `.work/protocol/bin/python -B uni/tests/test_commands.py`
+for [command format](uni/command.schema.json) conformance using the protocol
+dependencies below. The local command revision is independent of incident export
+revisions. Build the relevant Android and iOS development inputs with
 `uni/prepare.py` and exercise the corresponding source consumers in the integration
 repository. Record the runtime, architecture and actual exercised paths separately.
 No artifacts have been published.
