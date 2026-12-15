@@ -21,6 +21,7 @@ public final class OsservioBinding: NSObject {
         private var pending = 0
         private var failed = false
         private var retry = false
+        private var busyStores: [@Sendable () -> PersistenceStatus?] = []
 
         init(_ binding: Binding) {
             self.binding = binding
@@ -30,17 +31,26 @@ public final class OsservioBinding: NSObject {
         @discardableResult func poll() -> String {
             guard let binding else { return failed ? "closeFailed" : "ok" }
             if pending == 0 {
+                // BUSY can also be the final result of an occupied archive. An
+                // idempotent second close would erase that error. Check before retrying.
+                for read in busyStores {
+                    guard let status = read() else { return "closing" }
+                    if status.state == .closed { failed = true } else { retry = true }
+                }
+                busyStores.removeAll()
+                if failed && !retry { self.binding = nil; return "closeFailed" }
                 pending = 3
                 retry = false
                 // A rejected admission can be tried again on the next poll. Close is idempotent.
                 DispatchQueue.main.async {
-                    binding.close { error in
+                    binding.close { error, status in
                         gate.lock()
                         defer { gate.unlock() }
-                        if error as? PersistenceError == .busy || error as? IncidentExportError == .busy { self.retry = true }
+                        if error as? PersistenceError == .busy, let status { self.busyStores.append(status) }
+                        else if error as? IncidentExportError == .busy { self.retry = true }
                         else if error != nil { self.failed = true }
                         self.pending -= 1
-                        if self.pending == 0 && !self.retry { self.binding = nil }
+                        if self.pending == 0 && !self.retry && self.busyStores.isEmpty { self.binding = nil }
                     }
                 }
             }
@@ -247,18 +257,18 @@ private final class Binding: @unchecked Sendable {
         }
         result = String(describing: inspector.presentation)
     }
-    @MainActor func close(completed: @escaping @Sendable (Error?) -> Void) {
+    @MainActor func close(completed: @escaping @Sendable (Error?, (@Sendable () -> PersistenceStatus?)?) -> Void) {
         inspector?.dispose()
         signals?.stop()
         paths?.stop()
-        history.close { result in
-            do { try result.get(); completed(nil) } catch { completed(error) }
+        history.close { [history] result in
+            do { try result.get(); completed(nil, nil) } catch { completed(error, { history.persistenceStatus() }) }
         }
-        incidents.close { result in
-            do { try result.get(); completed(nil) } catch { completed(error) }
+        incidents.close { [incidents] result in
+            do { try result.get(); completed(nil, nil) } catch { completed(error, { incidents.persistenceStatus() }) }
         }
         exporter.close { result in
-            do { try result.get(); completed(nil) } catch { completed(error) }
+            do { try result.get(); completed(nil, nil) } catch { completed(error, nil) }
         }
     }
     func apply(_ event: Command) throws -> String {

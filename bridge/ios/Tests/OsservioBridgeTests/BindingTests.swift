@@ -9,6 +9,39 @@ final class BindingTests: XCTestCase {
         try XCTUnwrap(JSONSerialization.jsonObject(with: Data(frame.utf8)) as? [String: Any])
     }
 
+    @MainActor private func waitForDisposal(lease: String, reactNative: Bool, expected: String) async throws {
+        let input = try command(["v": "1", "op": "dispose", "lease": lease])
+        for _ in 0..<200 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+            let output = reactNative ? OsservioBinding.exchangeReactNative(input) : OsservioBinding.exchange(input)
+            let result = try parse(output)["code"] as? String
+            if result == "closing" || result == "busy" { continue }
+            XCTAssertEqual(result, expected)
+            return
+        }
+        XCTFail("The old owner still holds resources")
+    }
+
+    @MainActor func testOccupiedArchiveDoesNotReportSuccessfulDisposal() async throws {
+        let owner = UUID().uuidString
+        let files = FileManager.default
+        let support = try XCTUnwrap(files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
+        let account = support.appendingPathComponent("Osservio/Uni/" + owner)
+        let directory = account.appendingPathComponent("Incidents")
+        try files.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { XCTAssertNoThrow(try files.removeItem(at: account)) }
+        let descriptor = Darwin.open(directory.appendingPathComponent("incidents.owner").path, O_CREAT | O_RDWR, 0o600)
+        guard descriptor >= 0 else { return XCTFail("Unable to open the fixture lease") }
+        defer { Darwin.close(descriptor) }
+        XCTAssertEqual(flock(descriptor, LOCK_EX | LOCK_NB), 0)
+        let start = try command(["v": "1", "op": "init", "lease": "", "mode": "uts", "owner": owner,
+                                 "baseline": true, "debug": true, "storageKeys": [], "durationMillis": 0])
+        let lease = try XCTUnwrap(parse(OsservioBinding.exchange(start))["lease"] as? String)
+        let dispose = try command(["v": "1", "op": "dispose", "lease": lease])
+        XCTAssertEqual(try parse(OsservioBinding.exchange(dispose))["code"] as? String, "closing")
+        try await waitForDisposal(lease: lease, reactNative: false, expected: "closeFailed")
+    }
+
     // Start each binding and its first request in one turn before runtime observers start.
     @MainActor func testLeaseDeadlineAndTransportOwnership() async throws {
         let owner = "13EDCE5A-B847-40B7-BF83-63F376B53494"
@@ -36,16 +69,7 @@ final class BindingTests: XCTestCase {
                 try send("init", "busy", ["mode": mode, "owner": owner, "baseline": true, "debug": true,
                                           "storageKeys": ["key"], "durationMillis": 1600])
                 lease = previous
-                for _ in 0..<200 {
-                    try await Task.sleep(nanoseconds: 10_000_000)
-                    let input = try command(["v": "1", "op": "dispose", "lease": lease])
-                    let output = rn ? OsservioBinding.exchangeReactNative(input) : OsservioBinding.exchange(input)
-                    let result = try parse(output)["code"] as? String
-                    if result == "closing" || result == "busy" { continue }
-                    XCTAssertEqual(result, "ok")
-                    return
-                }
-                XCTFail("The old owner still holds resources")
+                try await waitForDisposal(lease: lease, reactNative: rn, expected: "ok")
             }
             var config: [String: Any] = ["mode": mode, "owner": owner, "baseline": true, "debug": true,
                                          "storageKeys": ["key"], "durationMillis": 1600]

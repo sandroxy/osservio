@@ -12,6 +12,7 @@ import com.sandrox.osservio.store.*;
 import com.sandrox.osservio.ui.InspectorSession;
 import com.sandrox.osservio.ui.InspectorView;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collections;
 import org.json.JSONObject;
 import java.util.List;
@@ -33,6 +34,8 @@ public final class OsservioBinding {
         OsservioBinding binding;
         int pending;
         boolean failed, retry;
+        private interface StoreStatus { PersistenceStatus read(); }
+        private final List<StoreStatus> busyStores = new ArrayList<>(2);
 
         Retirement(OsservioBinding binding) {
             this.binding = binding;
@@ -42,6 +45,16 @@ public final class OsservioBinding {
         String poll() {
             if (binding == null) return failed ? "closeFailed" : "ok";
             if (pending == 0) {
+                // BUSY can also be the final result of an occupied archive. An
+                // idempotent second close would erase that error. Check before retrying.
+                for (StoreStatus read : busyStores) {
+                    PersistenceStatus status = read.read();
+                    if (status == null) return "closing";
+                    if (status.state == PersistenceStatus.State.CLOSED) failed = true;
+                    else retry = true;
+                }
+                busyStores.clear();
+                if (failed && !retry) { binding = null; return "closeFailed"; }
                 pending = 3;
                 retry = false;
                 // A rejected admission can be tried again on the next poll. Close is idempotent.
@@ -52,12 +65,13 @@ public final class OsservioBinding {
             }
             return "closing";
         }
-        void completed(Object error) {
+        void completed(Object error, StoreStatus status) {
             gate.lock();
             try {
-                if (error == PersistenceStatus.Error.BUSY || error == IncidentExporter.Error.BUSY) retry = true;
+                if (error == PersistenceStatus.Error.BUSY && status != null) busyStores.add(status);
+                else if (error == IncidentExporter.Error.BUSY) retry = true;
                 else if (error != null) failed = true;
-                if (--pending == 0 && !retry) binding = null;
+                if (--pending == 0 && !retry && busyStores.isEmpty()) binding = null;
             } finally { gate.unlock(); }
         }
     }
@@ -280,8 +294,8 @@ public final class OsservioBinding {
     private void close(Retirement receipt) {
         if (inspector != null) inspector.dispose();
         signals.stop(); paths.stop();
-        history.close(receipt::completed);
-        incidents.close(receipt::completed);
-        exporter.close(receipt::completed);
+        history.close(error -> receipt.completed(error, history::persistenceStatus));
+        incidents.close(error -> receipt.completed(error, incidents::persistenceStatus));
+        exporter.close(error -> receipt.completed(error, null));
     }
 }
