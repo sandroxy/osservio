@@ -48,6 +48,34 @@ final class HTTPPipelineTests: XCTestCase {
         return token
     }
 
+    func testRejectedTerminalKeepsLossVisibleWithoutRetryingContent() throws {
+        for cleared in [false, true] {
+            let store = try MemoryHTTPStore()
+            let sink = Sink { update in
+                if update.event.state == .completed {
+                    XCTAssertEqual(update.bodies.count, 1)
+                    if cleared { store.clear() }
+                    return .busy
+                }
+                XCTAssertTrue(update.bodies.isEmpty)
+                return store.write(update)
+            }
+            let controller = CaptureController()
+            try controller.startDetailed()
+            let capture = try HTTPRecorder(sink: sink, captureController: controller, privacy: HTTPPrivacyPolicy())
+            let token = try XCTUnwrap(capture.begin(method: "GET", url: "https://example.com").token)
+            XCTAssertEqual(capture.receiveResponse(token, statusCode: 200, headers: textHeaders), .recorded)
+            XCTAssertEqual(capture.finish(token, state: .completed, requestComplete: false), .busy)
+            XCTAssertEqual(capture.stopObserving(token), .stale)
+            if cleared { XCTAssertEqual(store.snapshot()?.events.count, 0) }
+            else {
+                let event = try XCTUnwrap(store.snapshot()?.events.first)
+                try EvidenceRestorationTests.check(event)
+                XCTAssertEqual(event.state, .captureEnded)
+            }
+        }
+    }
+
     func testSharedURLPrivacyFixtures() throws {
         for row in try fixture("http-url-cases.tsv") {
             XCTAssertEqual(row.count, 4)

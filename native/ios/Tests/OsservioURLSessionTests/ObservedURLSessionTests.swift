@@ -89,6 +89,23 @@ final class ObservedURLSessionTests: XCTestCase {
         return try XCTUnwrap(snapshot.events.first)
     }
 
+    func testOversizedResponseMetadataEndsObservationWithoutLosingHostResponse() throws {
+        store = try MemoryHTTPStore(textByteLimit: 56)
+        recorder = try HTTPRecorder(sink: store, captureController: controller, privacy: HTTPPrivacyPolicy())
+        let done = expectation(description: "host completed")
+        observed().dataTask(with: request()) { data, response, error in
+            XCTAssertEqual(data, Data("response-from-fixture".utf8))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            XCTAssertNil(error)
+            done.fulfill()
+        }.resume()
+        wait(for: [done], timeout: 3)
+        let event = try onlyEvent()
+        XCTAssertEqual(event.state, .captureEnded)
+        XCTAssertNil(event.statusCode)
+        XCTAssertNil(event.responseBody.blobID)
+    }
+
     func testTaskRemainsSuspendedAndCompletionReceivesFullOriginalData() throws {
         let observed = observed()
         var request = request()

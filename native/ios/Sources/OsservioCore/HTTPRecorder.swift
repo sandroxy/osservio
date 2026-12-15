@@ -120,9 +120,12 @@ public final class HTTPRecorder: CaptureSessionObserver, @unchecked Sendable {
             guard (100...599).contains(statusCode), exchange.event.state == .pending else { return .invalid }
             let sanitized = privacy.headers(headers)
             exchange.response.supportsText = privacy.supportsBody(headers, decoded: bodyIsDecoded)
-            exchange.event = HTTPEvent(previous: exchange.event, headers: sanitized.values,
-                                       limited: sanitized.limited, code: statusCode, responseURL: url.map(privacy.url), state: .receiving)
-            return write(HTTPUpdate(event: exchange.event, isNew: false))
+            let response = HTTPEvent(previous: exchange.event, headers: sanitized.values,
+                                     limited: sanitized.limited, code: statusCode, responseURL: url.map(privacy.url), state: .receiving)
+            let result = write(HTTPUpdate(event: response, isNew: false))
+            // Keep the last admissible revision for a metadata-only end marker.
+            if result != .tooLarge { exchange.event = response }
+            return result
         }
     }
 
@@ -137,13 +140,14 @@ public final class HTTPRecorder: CaptureSessionObserver, @unchecked Sendable {
                   (state == .failed) == (failure != nil), error == nil || [.failed, .cancelled].contains(state) else { return .invalid }
             let request = finalize(exchange.request, id: token.id + ".request", complete: requestComplete, field: .requestBody)
             let response = finalize(exchange.response, id: token.id + ".response", complete: responseComplete && state == .completed, field: .responseBody)
-            exchange.event = HTTPEvent(previous: exchange.event, state: state, failure: failure,
+            let terminal = HTTPEvent(previous: exchange.event, state: state, failure: failure,
                                        duration: now >= exchange.started ? now - exchange.started : nil,
                                        request: request.reference, response: response.reference, metrics: metrics, error: NetworkError.capture(error, policy: privacy.textPolicy))
-            let result = write(HTTPUpdate(event: exchange.event, isNew: false,
-                                         bodies: [request.body, response.body].compactMap { $0 }))
-            // A terminal observation is never retried with raw content, even if storage is unavailable.
+            let result = write(HTTPUpdate(event: terminal, isNew: false,
+                                          bodies: [request.body, response.body].compactMap { $0 }))
             active.removeValue(forKey: token.id)
+            // One nonblocking marker, without reusing bodies or claiming a transport outcome.
+            if result == .busy || result == .tooLarge { _ = endObservation(exchange) }
             return result
         }
     }

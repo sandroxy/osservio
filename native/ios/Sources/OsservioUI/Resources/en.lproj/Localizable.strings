@@ -30,8 +30,8 @@
 "http_empty" = "No requests yet. Start detailed capture and use an observed network client.";
 "http_no_matches" = "No requests match these filters.";
 "http_summary" = "%@ · Retained: %ld\nEvicted requests: %lld · Evicted bodies: %lld";
-"http_pending" = "Awaiting response";
-"http_receiving" = "Receiving response";
+"http_pending" = "No response recorded";
+"http_receiving" = "Response headers received";
 "http_completed" = "Response complete";
 "http_failed" = "Transport failed";
 "http_cancelled" = "Cancelled (cause unknown)";

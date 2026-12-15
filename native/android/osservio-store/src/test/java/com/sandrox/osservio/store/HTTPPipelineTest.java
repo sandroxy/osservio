@@ -238,6 +238,33 @@ public final class HTTPPipelineTest {
         assertEquals(HTTPRecorder.Result.RECORDED, result.get());
     }
 
+    @Test public void rejectedTerminalKeepsLossVisibleWithoutRetryingContent() {
+        for (boolean cleared : new boolean[] {false, true}) {
+            MemoryHTTPStore store = new MemoryHTTPStore();
+            CaptureController controller = new CaptureController();
+            controller.startDetailed();
+            HTTPRecorder capture = new HTTPRecorder(update -> {
+                if (update.event.state == HTTPEvent.State.COMPLETED) {
+                    assertEquals(1, update.bodies.size());
+                    if (cleared) store.clear();
+                    return HTTPSink.WriteResult.BUSY;
+                }
+                assertTrue(update.bodies.isEmpty());
+                return store.write(update);
+            }, controller, new HTTPPrivacyPolicy());
+            HTTPRecorder.Token token = capture.begin("GET", "https://example.com", EMPTY).token;
+            assertEquals(HTTPRecorder.Result.RECORDED, capture.receiveResponse(token, 200, TEXT, false));
+            assertEquals(HTTPRecorder.Result.BUSY, capture.finish(token, HTTPEvent.State.COMPLETED, null, false, true));
+            assertEquals(HTTPRecorder.Result.STALE, capture.stopObserving(token));
+            if (cleared) assertTrue(store.snapshot().events.isEmpty());
+            else {
+                HTTPEvent event = store.snapshot().events.get(0);
+                EvidenceRestorationTest.check(event);
+                assertEquals(HTTPEvent.State.CAPTURE_ENDED, event.state);
+            }
+        }
+    }
+
     @Test public void sinkFailuresAndInvalidBodyOrderingAreExplicit() {
         CaptureController controller = new CaptureController(false, new Clock());
         controller.startDetailed();

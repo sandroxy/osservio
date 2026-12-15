@@ -134,8 +134,11 @@ public final class HTTPRecorder {
             if (statusCode < 100 || statusCode > 599 || exchange.event.state != HTTPEvent.State.PENDING) return Result.INVALID;
             HTTPPrivacyPolicy.Headers sanitized = privacy.headers(headers);
             exchange.response.supportsText = privacy.supportsBody(headers, bodyIsDecoded);
-            exchange.event = new HTTPEvent(exchange.event, sanitized.values, sanitized.limited, statusCode, url == null ? null : privacy.url(url), HTTPEvent.State.RECEIVING, null, null, null, null);
-            return write(new HTTPUpdate(exchange.event, false));
+            HTTPEvent response = new HTTPEvent(exchange.event, sanitized.values, sanitized.limited, statusCode, url == null ? null : privacy.url(url), HTTPEvent.State.RECEIVING, null, null, null, null);
+            Result result = write(new HTTPUpdate(response, false));
+            // Keep the last admissible revision for a metadata-only end marker.
+            if (result != Result.TOO_LARGE) exchange.event = response;
+            return result;
         });
     }
 
@@ -156,14 +159,15 @@ public final class HTTPRecorder {
                 || (error != null && state != HTTPEvent.State.FAILED && state != HTTPEvent.State.CANCELLED)) return Result.INVALID;
             FinalBody request = finalizeBody(exchange.request, token.id + ".request", requestComplete, DiagnosticTextPolicy.Field.REQUEST_BODY);
             FinalBody response = finalizeBody(exchange.response, token.id + ".response", responseComplete && state == HTTPEvent.State.COMPLETED, DiagnosticTextPolicy.Field.RESPONSE_BODY);
-            exchange.event = new HTTPEvent(exchange.event, null, false, null, null, state, failure,
+            HTTPEvent terminal = new HTTPEvent(exchange.event, null, false, null, null, state, failure,
                 now >= exchange.started ? now - exchange.started : null, request.reference, response.reference, metrics, NetworkError.capture(error, privacy.textPolicy));
             List<HTTPBody> bodies = new ArrayList<>();
             if (request.body != null) bodies.add(request.body);
             if (response.body != null) bodies.add(response.body);
-            Result result = write(new HTTPUpdate(exchange.event, false, bodies));
-            // Never retry terminal observations with raw content when storage is unavailable.
+            Result result = write(new HTTPUpdate(terminal, false, bodies));
             active.remove(token.id);
+            // One nonblocking marker, without reusing bodies or claiming a transport outcome.
+            if (result == Result.BUSY || result == Result.TOO_LARGE) endObservation(exchange);
             return result;
         });
     }

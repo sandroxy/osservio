@@ -60,7 +60,7 @@ public final class OsservioInterceptor implements Interceptor {
                 : response.networkResponse() != null ? HTTPMetrics.Cache.NETWORK : HTTPMetrics.Cache.UNKNOWN;
             HTTPRecorder.Result result = recorder.receiveResponse(trace.token, response.code(), headers(response.headers()), false, response.request().url().toString());
             if (result != HTTPRecorder.Result.RECORDED) {
-                trace.finish(HTTPEvent.State.CLOSED_EARLY, null, false);
+                trace.stopObserving();
                 return response;
             }
             // Protocol upgrade bodies are owned by OkHttp's WebSocket/upgrade implementation.
@@ -68,7 +68,7 @@ public final class OsservioInterceptor implements Interceptor {
             ResponseBody body = response.body();
             return response.newBuilder().body(responseBody(body, trace)).build();
         } catch (RuntimeException diagnosticFailure) {
-            trace.finish(HTTPEvent.State.CLOSED_EARLY, null, false);
+            trace.stopObserving();
             return response;
         }
     }
@@ -186,6 +186,9 @@ public final class OsservioInterceptor implements Interceptor {
         }
         private void gap(HTTPRecorder.Direction direction) {
             if (direction == HTTPRecorder.Direction.REQUEST) requestGap = true; else responseGap = true;
+        }
+        void stopObserving() {
+            if (terminal.compareAndSet(false, true)) recorder.stopObserving(token);
         }
         void finish(HTTPEvent.State state, HTTPEvent.Failure failure, boolean responseComplete) {
             finish(state, failure, responseComplete, null);

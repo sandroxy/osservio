@@ -165,8 +165,12 @@ inactive capture, contention, rate or active limits, invalid input, stale tokens
 oversized metadata, missing history, sink failure, and sequence exhaustion.
 Inspect these results when completeness matters; this is best-effort diagnosis.
 
-A failed final storage update is not retried with raw body content. A retained
-record may therefore remain pending or receiving after observation ends. Such a
+If storage rejects the final update as busy or oversized, the recorder makes
+one non-blocking attempt to write a `captureEnded` marker without bodies, metrics
+or error text. The caller still receives the original failure. Rejected oversized
+response headers do not replace the last admissible metadata. The collector
+does not infer an early host close from diagnostic failure. If the marker also
+fails, a retained record may remain pending or receiving. Such a
 state means no terminal evidence was stored; it does not prove that the host
 request is still running. Clearing history does not stop active host requests
 or capture. As with logs, `clear` is a synchronous control operation that may

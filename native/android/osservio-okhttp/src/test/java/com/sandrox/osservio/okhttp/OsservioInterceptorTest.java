@@ -104,6 +104,27 @@ public final class OsservioInterceptorTest {
         assertEquals(HTTPEvent.BodyState.INCOMPLETE, onlyEvent().responseBody.state);
     }
 
+    @Test public void diagnosticLossIsNotAnEarlyHostClose() throws Exception {
+        for (int busyAt : new int[] {2, 3}) {
+            store.clear();
+            AtomicInteger writes = new AtomicInteger();
+            recorder = new HTTPRecorder(update -> writes.incrementAndGet() == busyAt
+                ? HTTPSink.WriteResult.BUSY : store.write(update), controller, new HTTPPrivacyPolicy());
+            ResponseBody original = body(new Buffer().writeUtf8("complete"), 8);
+            OkHttpClient client = client(builder().addInterceptor(chain -> reply(chain.request(), original)));
+            try (Response response = client.newCall(new Request.Builder().url("https://example.com").build()).execute()) {
+                if (busyAt == 2) assertSame(original, response.body());
+                assertEquals("complete", response.body().string());
+            }
+            HTTPEvent event = onlyEvent();
+            assertEquals(HTTPEvent.State.CAPTURE_ENDED, event.state);
+            assertEquals(Integer.valueOf(200), event.statusCode);
+            assertEquals(HTTPEvent.BodyState.INCOMPLETE, event.responseBody.state);
+            assertEquals(0, store.snapshot().retainedBodyBytes);
+            assertEquals(busyAt + 1, writes.get());
+        }
+    }
+
     @Test public void sourceIOExceptionIdentityIsPreserved() throws Exception {
         IOException expected = new IOException("synthetic private detail");
         Source source = new ForwardingSource(new Buffer()) {

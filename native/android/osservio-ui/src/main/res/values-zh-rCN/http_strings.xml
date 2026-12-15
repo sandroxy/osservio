@@ -15,8 +15,8 @@
     <string name="osservio_http_empty">暂无请求。请开始详细采集，并通过已接入的网络客户端发起请求。</string>
     <string name="osservio_http_no_matches">没有符合筛选条件的请求。</string>
     <string name="osservio_http_summary">%1$s · 已保留 %2$d 条\n已淘汰 %3$d 条请求 · %4$d 份正文</string>
-    <string name="osservio_http_pending">等待响应</string>
-    <string name="osservio_http_receiving">正在接收响应</string>
+    <string name="osservio_http_pending">尚无响应记录</string>
+    <string name="osservio_http_receiving">已收到响应头</string>
     <string name="osservio_http_completed">响应已接收完毕</string>
     <string name="osservio_http_failed">传输失败</string>
     <string name="osservio_http_cancelled">已取消（原因未确定）</string>

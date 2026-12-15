@@ -17,8 +17,8 @@
     <string name="osservio_http_empty">No requests yet. Start detailed capture and use an observed network client.</string>
     <string name="osservio_http_no_matches">No requests match these filters.</string>
     <string name="osservio_http_summary">%1$s · Retained: %2$d\nEvicted requests: %3$d · Evicted bodies: %4$d</string>
-    <string name="osservio_http_pending">Awaiting response</string>
-    <string name="osservio_http_receiving">Receiving response</string>
+    <string name="osservio_http_pending">No response recorded</string>
+    <string name="osservio_http_receiving">Response headers received</string>
     <string name="osservio_http_completed">Response complete</string>
     <string name="osservio_http_failed">Transport failed</string>
     <string name="osservio_http_cancelled">Cancelled (cause unknown)</string>

@@ -121,37 +121,32 @@ final class SQLiteBreadcrumbStoreTests: XCTestCase {
         try await fixture { directory in
             let store = try SQLiteBreadcrumbStore(directory: directory)
             try await flush(store)
-            // Hold the worker in a callback, after its permit/lock was released. The following
-            // operations must actually be admitted before close, rather than race a drain's lock.
-            let entered = expectation(description: "worker held outside admission lock")
-            let gate = DispatchSemaphore(value: 0)
-            defer { gate.signal() }
+            // The callback runs on the serial worker after releasing its admission lock.
+            // Enqueue all work and close before returning, so no drain can race admission.
+            let recording = try recorder(store)
+            let flushed = expectation(description: "admitted flush")
+            let queried = expectation(description: "admitted query")
+            let released = expectation(description: "closed after query")
             store.readRuns { result in
                 if case .failure(let error) = result { XCTFail("Setup query failed: \(error)") }
-                entered.fulfill()
-                XCTAssertEqual(gate.wait(timeout: .now() + 5), .success)
-            }
-            await fulfillment(of: [entered], timeout: 5)
-            XCTAssertEqual(try recorder(store).record(.hostMarker, label: "retained", retention: .restartRelevant), .recorded)
-            let flushed = expectation(description: "admitted flush")
-            store.flush { result in
-                if case .failure(let error) = result { XCTFail("Flush failed: \(error)") }
-                flushed.fulfill()
-            }
-            let queried = expectation(description: "admitted query")
-            store.readRuns { result in
-                switch result {
-                case .success(let runs): XCTAssertEqual(runs.count, 1)
-                case .failure(let error): XCTFail("Query failed: \(error)")
+                XCTAssertEqual(recording.record(.hostMarker, label: "retained", retention: .restartRelevant), .recorded)
+                store.flush { result in
+                    if case .failure(let error) = result { XCTFail("Flush failed: \(error)") }
+                    flushed.fulfill()
                 }
-                queried.fulfill()
+                store.readRuns { result in
+                    switch result {
+                    case .success(let runs): XCTAssertEqual(runs.first?.eventCount, 1)
+                    case .failure(let error): XCTFail("Query failed: \(error)")
+                    }
+                    queried.fulfill()
+                }
+                store.close { result in
+                    if case .failure(let error) = result { XCTFail("Close failed: \(error)") }
+                    released.fulfill()
+                }
             }
-            let closedResult: Result<Void, PersistenceError> = await withCheckedContinuation { continuation in
-                store.close { continuation.resume(returning: $0) }
-                gate.signal()
-            }
-            try closedResult.get()
-            await fulfillment(of: [flushed, queried], timeout: 5)
+            await fulfillment(of: [flushed, queried, released], timeout: 5, enforceOrder: true)
             let closed = await withCheckedContinuation { continuation in store.readRuns { continuation.resume(returning: $0) } }
             XCTAssertThrowsError(try closed.get()) { XCTAssertEqual($0 as? PersistenceError, .closed) }
             XCTAssertEqual(store.persistenceStatus()?.state, .closed)

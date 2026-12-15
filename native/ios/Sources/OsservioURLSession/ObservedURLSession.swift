@@ -69,8 +69,11 @@ public final class ObservedURLSession: @unchecked Sendable {
             }
             let result = recorder.receiveResponse(observation.token, statusCode: http.statusCode, headers: headers,
                                                    bodyIsDecoded: true, url: http.url?.absoluteString)
-            responseComplete = result == .recorded && responseComplete
-            if let data = data {
+            if result != .recorded && error == nil {
+                recorder.stopObserving(observation.token)
+                return
+            }
+            if result == .recorded, let data = data {
                 let result = recorder.observeBody(observation.token, direction: .response, byteCount: Int64(data.count)) { Data(data.prefix($0)) }
                 responseComplete = result == .recorded && responseComplete
             }
