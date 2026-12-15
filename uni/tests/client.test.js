@@ -20,6 +20,30 @@ function fixture(options = {}) {
   return { events, client, state }
 }
 
+test('application ownership is explicit and disposal can be polled until release', () => {
+  assert.throws(() => fixture({ appWideDiagnostics: 1 }), TypeError)
+  const lease = randomUUID()
+  for (const outcome of ['ok', 'closeFailed']) {
+    const replies = ['busy', 'closing', outcome]
+    let init
+    const client = createOsservio(input => {
+      const frame = JSON.parse(input)
+      if (frame.op === 'init') {
+        init = frame
+        return JSON.stringify({ code: 'ok', lease })
+      }
+      assert.equal(frame.op, 'dispose')
+      assert.equal(frame.lease, lease)
+      return JSON.stringify({ code: replies.shift() })
+    }, { mode: 'uts', owner: randomUUID(), appWideDiagnostics: true })
+    assert.equal(init.appWideDiagnostics, true)
+    assert.equal(client.dispose().code, 'busy')
+    assert.equal(client.dispose().code, 'closing')
+    assert.equal(client.dispose().code, outcome)
+    assert.equal(client.dispose().code, 'closed')
+  }
+})
+
 test('admit before source processing, distinguish baseline from detailed, never transfer private data', () => {
   let count = 0
   const { events, client, state } = fixture({ processField: (key, value) => { count++; return key === 'header.authorization' ? null : value } })

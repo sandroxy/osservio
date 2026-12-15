@@ -60,8 +60,11 @@ expiry. A positive duration is in milliseconds, up to 24 hours. A rebind with
 the same configuration invalidates the old lease and pending observations,
 preserving the active debug state and deadline. A different owner or configuration
 is rejected while bound. Before an account change, stop polling, call
-`network.dispose()`, then check the result of `client.dispose()`. Do not
-reuse handles across clients. Dispose at the end of the binding's lifetime,
+`network.dispose()`, then call `client.dispose()`. Retry disposal asynchronously
+on `busy` or `closing`. A `closing` result means the lease has been retired and
+the inspector and storage are being released. Wait for `ok` before rebinding.
+Treat `closeFailed` as a terminal resource error and `stale` as an obsolete lease.
+Do not reuse handles across clients. Dispose at the end of the binding's lifetime,
 independently of whether the panel is visible.
 
 `presentation` accepts `show`, `hide`, `expand` and `collapse`. Check the
@@ -119,6 +122,10 @@ tasks. Choose explicit client methods for custom transports and streaming.
 
 ## Diagnostics
 
+System history belongs to the whole application. Bind a dedicated application
+UUID with `appWideDiagnostics: true` only if that scope is authorized. Never use
+the UUID for an account. The default is false. Account bindings return
+`applicationOwnerRequired` for system history and for enabling Apple diagnostics.
 Use `recoverDiagnostics()` and inspect `status().recovery`. On iOS the optional
 `setMetricKit`, `recoverSignals` and `installSignalRecorder` APIs have separate
 delivery, recovery and installation outcomes. Android reports unsupported for

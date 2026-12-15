@@ -124,7 +124,13 @@ public final class WebSocketRecorder {
         return text(token, direction, outcome, value, UUID.randomUUID());
     }
     public Result text(Token token, WebSocketEvent.Direction direction, WebSocketEvent.Outcome outcome, String value, UUID messageId) {
-        if (value == null) return Result.INVALID;
+        return text(token, direction, outcome, value, messageId, null);
+    }
+    /** processedFromBytes is the original UTF-8 length when the source already changed this text. */
+    public Result text(Token token, WebSocketEvent.Direction direction, WebSocketEvent.Outcome outcome, String value,
+                       UUID messageId, Long processedFromBytes) {
+        if (value == null || (processedFromBytes != null && (processedFromBytes < 0 || processedFromBytes > 65536)))
+            return captureController.statistics.observe(Result.INVALID);
         return message(token, direction, outcome, messageId, id -> {
             if (!privacy.publicMessageText) return new Payload(WebSocketEvent.PayloadState.OMITTED, null, null);
             BoundedText bounded = BoundedText.prefix(value, privacy.messageByteLimit);
@@ -133,8 +139,10 @@ public final class WebSocketRecorder {
                 null, bounded.text, bounded.truncated, privacy.messageByteLimit);
             if (processed == null) return new Payload(WebSocketEvent.PayloadState.OMITTED, null, null);
             WebSocketPayload body = new WebSocketPayload(id, processed);
+            Long original = processedFromBytes;
+            if (!bounded.truncated && original == null) original = (long) bounded.text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
             return new Payload(bounded.truncated ? WebSocketEvent.PayloadState.TRUNCATED : WebSocketEvent.PayloadState.AVAILABLE,
-                bounded.truncated ? null : Long.valueOf(bounded.text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length), body, !processed.equals(bounded.text));
+                bounded.truncated ? null : original, body, processedFromBytes != null || !processed.equals(bounded.text));
         });
     }
     /** Binary bytes stay with the host. Only their already-known count is accepted. */

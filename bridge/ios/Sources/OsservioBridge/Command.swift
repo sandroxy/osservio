@@ -28,7 +28,7 @@ struct Command {
     }
     private static func fields(for op: String) throws -> Set<String> {
         switch op {
-        case "init": return ["mode", "owner", "debug", "baseline", "durationMillis", "storageKeys", "bodyByteLimit", "messageByteLimit", "enhancedMaterials", "floatingMaterial"]
+        case "init": return ["mode", "owner", "appWideDiagnostics", "debug", "baseline", "durationMillis", "storageKeys", "bodyByteLimit", "messageByteLimit", "enhancedMaterials", "floatingMaterial"]
         case "debug", "baseline", "metricKit": return ["enabled"]
         case "value": return ["ticket", "kind", "text"]
         case "log": return ["session", "level", "category", "message", "privateText", "type", "stack", "domain", "errorCode", "context", "file", "function", "line", "at", "sequence"]
@@ -36,11 +36,11 @@ struct Command {
         case "http": return ["session", "method", "url", "headers"]
         case "socket": return ["session", "url", "headers"]
         case "abandon": return ["session", "token"]
-        case "body": return ["session", "token", "direction", "text"]
+        case "body": return ["session", "token", "direction", "processedFromBytes", "text"]
         case "response": return ["session", "token", "statusCode", "headers", "responseURL"]
         case "finish": return ["session", "token", "state", "requestComplete", "responseComplete", "failure", "type", "domain", "errorCode", "errorMessage", "phases", "protocolName", "cache", "connectionReused", "limited"]
         case "socketEvent": return ["session", "token", "kind", "closeCode", "statusCode", "headers", "failure", "type", "domain", "errorCode", "errorMessage", "reason"]
-        case "socketMessage": return ["session", "token", "direction", "text", "bytes", "outcome"]
+        case "socketMessage": return ["session", "token", "direction", "processedFromBytes", "text", "bytes", "outcome"]
         case "socketResult": return ["session", "token", "messageId", "outcome", "failure", "type", "domain", "errorCode", "errorMessage"]
         case "status", "statistics", "diagnostics", "recoverSignals", "installSignals", "show", "hide", "expand", "collapse", "read", "dispose": return []
         default: throw InputFailure.invalid

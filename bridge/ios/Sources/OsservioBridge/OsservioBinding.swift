@@ -11,6 +11,42 @@ import OsservioUI
 public final class OsservioBinding: NSObject {
     private static let gate = NSLock()
     private static var active: Binding?
+    private static var retired: Retirement?
+
+    // Guarded by gate. Keep only the last lease and outcome after releasing the stores.
+    private final class Retirement: @unchecked Sendable {
+        let lease: String
+        let reactNative: Bool
+        var binding: Binding?
+        private var pending = 0
+        private var failed = false
+        private var retry = false
+
+        init(_ binding: Binding) {
+            self.binding = binding
+            lease = binding.lease
+            reactNative = binding.mode == "react-native"
+        }
+        @discardableResult func poll() -> String {
+            guard let binding else { return failed ? "closeFailed" : "ok" }
+            if pending == 0 {
+                pending = 3
+                retry = false
+                // A rejected admission can be tried again on the next poll. Close is idempotent.
+                DispatchQueue.main.async {
+                    binding.close { error in
+                        gate.lock()
+                        defer { gate.unlock() }
+                        if error as? PersistenceError == .busy || error as? IncidentExportError == .busy { self.retry = true }
+                        else if error != nil { self.failed = true }
+                        self.pending -= 1
+                        if self.pending == 0 && !self.retry { self.binding = nil }
+                    }
+                }
+            }
+            return "closing"
+        }
+    }
 
     @objc(exchange:)
     public static func exchange(_ input: String) -> String {
@@ -28,6 +64,7 @@ public final class OsservioBinding: NSObject {
             if event.op == "init" {
                 let mode = try event.text("mode"), keys = try event.keys(), duration = try event.number("durationMillis")
                 let baseline = try event.flag("baseline"), debug = try event.flag("debug")
+                let appWide = event.has("appWideDiagnostics") ? try event.flag("appWideDiagnostics") : false
                 guard let owner = UUID(uuidString: try event.text("owner")), (reactNative ? mode == "react-native" : ["legacy", "uts", "x"].contains(mode)),
                       try event.text("lease").isEmpty, duration <= 86400000 else { throw InputFailure.invalid }
                 if event.has("floatingMaterial") { return reply("unsupported") }
@@ -35,11 +72,15 @@ public final class OsservioBinding: NSObject {
                 let messageLimit = event.has("messageByteLimit") ? try event.number("messageByteLimit") : 4096
                 let materials = event.has("enhancedMaterials") ? try event.flag("enhancedMaterials") : true
                 guard (1...65536).contains(bodyLimit), (1...65536).contains(messageLimit) else { throw InputFailure.invalid }
+                if let retired, retired.binding != nil {
+                    retired.poll()
+                    return reply("busy")
+                }
                 let binding: Binding
                 if let current = active {
                     guard current.owner == owner else { return reply("ownerConflict") }
                     guard current.mode == mode, current.duration == duration, current.reads.keys == keys,
-                          current.bodyLimit == bodyLimit, current.messageLimit == messageLimit, current.materials == materials else {
+                          current.bodyLimit == bodyLimit, current.messageLimit == messageLimit, current.materials == materials, current.appWide == appWide else {
                         return reply("configurationConflict")
                     }
                     current.network.reset()
@@ -47,14 +88,24 @@ public final class OsservioBinding: NSObject {
                     binding = current
                 } else {
                     binding = try Binding(owner: owner, mode: mode, keys: keys, duration: duration, baseline: baseline, debug: debug,
-                        bodyLimit: bodyLimit, messageLimit: messageLimit, materials: materials)
+                        bodyLimit: bodyLimit, messageLimit: messageLimit, materials: materials, appWide: appWide)
                     active = binding
-                    DispatchQueue.main.async { binding.start() }
+                    retired = nil
+                    DispatchQueue.main.async {
+                        gate.lock()
+                        let valid = active === binding
+                        gate.unlock()
+                        if valid { binding.start() }
+                    }
                 }
                 binding.lease = UUID().uuidString
                 return reply("ok", ["lease": binding.lease])
             }
-            guard let binding = active, reactNative == (binding.mode == "react-native"), binding.lease == (try event.text("lease")) else { return reply("stale") }
+            let lease = try event.text("lease")
+            if event.op == "dispose", let retired, retired.reactNative == reactNative, retired.lease == lease {
+                return reply(retired.poll())
+            }
+            guard let binding = active, reactNative == (binding.mode == "react-native"), binding.lease == lease else { return reply("stale") }
             if event.op == "dispose" {
                 guard binding.capture.close() else { return reply("busy") }
                 active = nil
@@ -63,8 +114,9 @@ public final class OsservioBinding: NSObject {
                 binding.apple.close()
                 binding.recovery.close()
                 binding.provider.close()
-                DispatchQueue.main.async { binding.close() }
-                return reply("ok")
+                let receipt = Retirement(binding)
+                retired = receipt
+                return reply(receipt.poll())
             }
             if ["show", "expand", "hide", "collapse"].contains(event.op) {
                 let lease = binding.lease
@@ -92,6 +144,7 @@ private final class Binding: @unchecked Sendable {
     let bodyLimit: Int
     let messageLimit: Int
     let materials: Bool
+    let appWide: Bool
     let apple: AppleDiagnostics
     private var receipt: [String: Any] = ["state": "idle"]
     var lease = ""
@@ -119,7 +172,8 @@ private final class Binding: @unchecked Sendable {
     @MainActor private weak var host: UIWindow?
 
     init(owner: UUID, mode: String, keys: [String], duration: Int, baseline: Bool, debug: Bool,
-         bodyLimit: Int, messageLimit: Int, materials: Bool) throws {
+         bodyLimit: Int, messageLimit: Int, materials: Bool, appWide: Bool) throws {
+        self.appWide = appWide
         self.bodyLimit = bodyLimit
         self.messageLimit = messageLimit
         self.materials = materials
@@ -193,13 +247,19 @@ private final class Binding: @unchecked Sendable {
         }
         result = String(describing: inspector.presentation)
     }
-    @MainActor func close() {
+    @MainActor func close(completed: @escaping @Sendable (Error?) -> Void) {
         inspector?.dispose()
         signals?.stop()
         paths?.stop()
-        history.close { if case .failure = $0 { NSLog("Osservio breadcrumb close failed") } }
-        incidents.close { if case .failure = $0 { NSLog("Osservio incident close failed") } }
-        exporter.close { if case .failure = $0 { NSLog("Osservio export close failed") } }
+        history.close { result in
+            do { try result.get(); completed(nil) } catch { completed(error) }
+        }
+        incidents.close { result in
+            do { try result.get(); completed(nil) } catch { completed(error) }
+        }
+        exporter.close { result in
+            do { try result.get(); completed(nil) } catch { completed(error) }
+        }
     }
     func apply(_ event: Command) throws -> String {
         switch event.op {
@@ -210,10 +270,15 @@ private final class Binding: @unchecked Sendable {
         case "read": return reads.next()
         case "value": return try reads.accept(event)
         case "statistics": return CaptureReport.counters(capture.statistics.snapshot())
-        case "metricKit": return try apple.subscribe(event.flag("enabled"))
-        case "installSignals": return apple.request(install: true)
-        case "recoverSignals": return apple.request(install: false)
+        case "metricKit":
+            let enabled = try event.flag("enabled")
+            guard appWide || !enabled else { return reply("applicationOwnerRequired") }
+            return apple.subscribe(enabled)
+        case "installSignals", "recoverSignals":
+            guard appWide else { return reply("applicationOwnerRequired") }
+            return apple.request(install: event.op == "installSignals")
         case "diagnostics":
+            guard appWide else { return reply("applicationOwnerRequired") }
             statusLock.lock()
             guard diagnostics != "pending" else { statusLock.unlock(); return reply("busy") }
             diagnostics = "pending"

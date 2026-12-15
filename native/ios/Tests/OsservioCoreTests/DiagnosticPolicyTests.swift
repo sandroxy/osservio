@@ -59,6 +59,35 @@ final class DiagnosticPolicyTests: XCTestCase {
         XCTAssertTrue(message.isProcessed); XCTAssertEqual(message.byteCount, 2)
     }
 
+    func testSourceChangesKeepOriginalCountsAndBoundOnlyTransferredBytes() throws {
+        let capture = CaptureController(debugEnabled: true), http = try MemoryHTTPStore(), sockets = try MemoryWebSocketStore()
+        let recorder = try HTTPRecorder(sink: http, captureController: capture, privacy: HTTPPrivacyPolicy(bodyByteLimit: 4))
+        let token = try XCTUnwrap(recorder.begin(method: "POST", url: "https://example.com", headers: headers).token)
+        recorder.observeBody(token, direction: .request, byteCount: 1, processedFromBytes: 13) { _ in Data("x".utf8) }
+        recorder.observeBody(token, direction: .request, byteCount: 1) { _ in Data("y".utf8) }
+        recorder.receiveResponse(token, statusCode: 200, headers: headers)
+        recorder.observeBody(token, direction: .response, byteCount: 6, processedFromBytes: 1) { Data("longer".utf8.prefix($0)) }
+        recorder.finish(token, state: .completed)
+        let frozen = try IncidentHTTP.capture(XCTUnwrap(http.snapshot()), observedAtMillis: 1, history: http, includeBodies: true)
+        let event = try XCTUnwrap(frozen.events.first)
+        try EvidenceRestorationTests.check(event)
+        XCTAssertEqual(event.requestBody.state, .available)
+        XCTAssertTrue(event.requestBody.isProcessed)
+        XCTAssertEqual(event.requestBody.observedBytes, 14)
+        XCTAssertEqual(frozen.payloads[try XCTUnwrap(event.requestBody.blobID)]?.text, "xy")
+        XCTAssertEqual(event.responseBody.state, .truncated)
+        XCTAssertTrue(event.responseBody.isProcessed)
+        XCTAssertEqual(event.responseBody.observedBytes, 1)
+        XCTAssertEqual(frozen.payloads[try XCTUnwrap(event.responseBody.blobID)]?.text, "long")
+        let socket = try WebSocketRecorder(sink: sockets, captureController: capture, privacy: WebSocketPrivacyPolicy())
+        let connection = try XCTUnwrap(socket.begin(url: "wss://example.com").token)
+        XCTAssertEqual(socket.text(connection, direction: .incoming, outcome: .received, value: "x", processedFromBytes: -1), .invalid)
+        socket.text(connection, direction: .incoming, outcome: .received, value: "x", processedFromBytes: 13)
+        let message = try XCTUnwrap(sockets.snapshot()?.events.last?.payload)
+        XCTAssertTrue(message.isProcessed)
+        XCTAssertEqual(message.byteCount, 13)
+    }
+
     func testFailedAndOversizedPolicyNeverFallsBackToRawContent() throws {
         for policy in [DiagnosticTextPolicy { _ in throw NSError(domain: "fixture", code: 1) },
                        DiagnosticTextPolicy { _ in String(repeating: "x", count: 70_000) }] {

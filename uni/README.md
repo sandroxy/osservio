@@ -66,14 +66,15 @@ if (init.getString('code') == 'ok') {
 ## 生命周期和数据
 
 - 为每个账号提供持久、独立、无业务含义的 UUID。经典版初始化失败会抛错。其他调用应检查 `code`，尤其是 `inactive`、`stale`、`busy` 和 `tooLarge`。UI 和诊断调用返回的 `scheduled` 只表示已调度，随后通过 `status()` 查看最近动作和读取结果。
-- 同一账号重新绑定使旧客户端失效，保留原生开关和截止时间。切换账号时停止采集来源和读值定时器，调用 `dispose()`，确认成功后再初始化。关闭会话保留已归档的证据。采集时间限制为 1 至 86,400,000 毫秒，0 表示不设限。通过 `setBaseline` 独立控制基础线索。
-- 日志和错误需要显式调用。私密日志只传递 `[private]`。JS 可通过同步 `processField(name, value)` 转换或返回 `null` 省略字段。Vapor 调用方在提交前执行同样的策略。详见[数据策略](../doc/data-policy.md)。网络观察按原生宿主来源记录，选择一个观测层以免重复。没有原生网络阶段、原始字节或调用栈时，不推断这些信息。
+- 同一账号重新绑定使旧客户端失效，保留原生开关和截止时间。切换账号时停止采集来源和读值定时器，调用 `dispose()`。收到 `busy` 或 `closing` 时稍后异步重试，后者表示旧绑定已失效，面板与存储正在释放。收到 `ok` 后再初始化。`closeFailed` 表示资源关闭出错，`stale` 表示绑定已过期。关闭会话保留已归档的证据。采集时间限制为 1 至 86,400,000 毫秒，0 表示不设限。通过 `setBaseline` 独立控制基础线索。
+- 日志和错误需要显式调用。私密日志只传递 `[private]`。JS 可通过同步 `processField(name, value)` 转换或返回 `null` 省略字段。修改 HTTP 正文或 Socket 文本后，JS 只传递处理后的文本及原字符串的 UTF-8 字节数。Vapor 调用方在提交前执行同样的策略。详见[数据策略](../doc/data-policy.md)。网络观察按原生宿主来源记录，选择一个观测层以免重复。没有原生网络阶段、原始字节或调用栈时，不推断这些信息。
 - 默认不登记存储。显式登记最多 32 个键。需要读值时，由宿主维护短周期服务，例如每 350 毫秒调用 `client.serviceStorage(read)`。只在收到请求时按精确键读取。读函数返回字符串、数字、布尔值或表示缺失的 `undefined`，读取失败应抛错。Vapor 用 `storageRead()` 获取键及票据，用 `storageValue(ticket, kind, text)` 回复。原生读值工作线程最多等待两秒。停止服务时取消定时器。
+- 系统诊断历史归整个应用所有。仅读取应用级诊断的授权宿主可使用独立的应用 UUID，在 JS 中设置 `appWideDiagnostics: true`，或在 Vapor 的 `floatingMaterial` 参数后传入 `true`。不要将这个 UUID 分配给账号。默认关闭授权，在支持的平台上读取系统历史、订阅 MetricKit、安装信号记录器或恢复信号报告都会返回 `applicationOwnerRequired`。
 - `recoverDiagnostics()` 显式请求系统已提供的诊断历史。不会自动安装致命信号处理器，不能用模拟器运行证明真机故障恢复。暂不支持 Web、小程序或其他运行时。
 
 ## 补充观测和原生外观
 
-初始化可设置 `bodyByteLimit`、`messageByteLimit`、`enhancedMaterials` 和仅限 Android 的 `floatingMaterial`。Vapor 在键列表后按此顺序传入，最后一项可留空。两个字节上限分别默认为 16384 和 4096，范围均为 1 至 65536。两项材质开关默认开启。三种模式都直接呈现原生面板，控件取样与悬浮球取样相互独立。Android 13 起在硬件加速且原生条件允许时使用光学材质。悬浮球下方有 WebView、SurfaceView 或 TextureView 等不可取样内容时，原生入口会使用普通外观。iOS 使用当前系统可用的原生材质，传入 Android 专属选项会返回 `unsupported`。
+初始化可设置 `bodyByteLimit`、`messageByteLimit`、`enhancedMaterials` 和仅限 Android 的 `floatingMaterial`。Vapor 在键列表后按此顺序传入，iOS 的 `floatingMaterial` 传 `null`。两个字节上限分别默认为 16384 和 4096，范围均为 1 至 65536。两项材质开关默认开启。三种模式都直接呈现原生面板，控件取样与悬浮球取样相互独立。Android 13 起在硬件加速且原生条件允许时使用光学材质。悬浮球下方有 WebView、SurfaceView 或 TextureView 等不可取样内容时，原生入口会使用普通外观。iOS 使用当前系统可用的原生材质，传入 Android 专属选项会返回 `unsupported`。
 
 ```js
 client.log('error', 'checkout', 'retry', { type: 'RequestError', domain: 'demo', code: '-1' },

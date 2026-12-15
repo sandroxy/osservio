@@ -58,7 +58,7 @@ final class NetworkObservations {
         switch (input.op) {
             case "body":
                 byte[] data = input.text("text").getBytes(StandardCharsets.UTF_8);
-                return reply(http.observeBody(token, input.choice("direction", HTTPRecorder.Direction.class), data.length,
+                return reply(http.observeBody(token, input.choice("direction", HTTPRecorder.Direction.class), data.length, processedFromBytes(input),
                     max -> Arrays.copyOf(data, Math.min(data.length, max))));
             case "response":
                 input.array("headers");
@@ -72,6 +72,12 @@ final class NetworkObservations {
                 return reply(result);
             default: return reply("invalid");
         }
+    }
+    private static Long processedFromBytes(Command input) {
+        if (!input.has("processedFromBytes")) return null;
+        int bytes = input.number("processedFromBytes");
+        require(input.has("text") && bytes <= 8192 * 3);
+        return (long) bytes;
     }
     private static NetworkError.Source error(Command input) {
         String domain = input.optional("domain"), code = input.optional("errorCode");
@@ -136,9 +142,10 @@ final class NetworkObservations {
         WebSocketEvent.Outcome outcome = input.has("outcome") ? input.choice("outcome", WebSocketEvent.Outcome.class) :
             direction == WebSocketEvent.Direction.INCOMING ? WebSocketEvent.Outcome.RECEIVED : WebSocketEvent.Outcome.SUBMITTED;
         require(input.has("bytes") != input.has("text"));
+        Long original = processedFromBytes(input);
         UUID id = UUID.randomUUID();
         WebSocketRecorder.Result result = input.has("bytes") ? socket.binary(token, direction, outcome, input.number("bytes"), id) :
-            socket.text(token, direction, outcome, input.text("text"), id);
+            socket.text(token, direction, outcome, input.text("text"), id, original);
         if (result != WebSocketRecorder.Result.RECORDED) return reply(result);
         if (outcome == WebSocketEvent.Outcome.SUBMITTED || outcome == WebSocketEvent.Outcome.QUEUED) {
             if (pending.size() == 128) pending.remove(pending.keySet().iterator().next());

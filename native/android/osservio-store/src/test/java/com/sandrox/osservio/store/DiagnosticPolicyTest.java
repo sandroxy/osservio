@@ -60,6 +60,35 @@ public final class DiagnosticPolicyTest {
         assertTrue(payload.isProcessed); assertEquals(Long.valueOf(2), payload.byteCount);
     }
 
+    @Test public void sourceChangesKeepOriginalCountsAndBoundOnlyTransferredBytes() {
+        CaptureController capture = new CaptureController(false, true, LogClock.SYSTEM);
+        MemoryHTTPStore http = new MemoryHTTPStore();
+        HTTPRecorder recorder = new HTTPRecorder(http, capture,
+            new HTTPPrivacyPolicy(true, null, HTTPPrivacyPolicy.BodyPolicy.PUBLIC_UTF8, 4));
+        HTTPRecorder.Token token = recorder.begin("POST", "https://example.com", HEADERS).token;
+        recorder.observeBody(token, HTTPRecorder.Direction.REQUEST, 1, 13L, n -> new byte[]{'x'});
+        recorder.observeBody(token, HTTPRecorder.Direction.REQUEST, 1, n -> new byte[]{'y'});
+        recorder.receiveResponse(token, 200, HEADERS, false);
+        recorder.observeBody(token, HTTPRecorder.Direction.RESPONSE, 6, 1L, n -> Arrays.copyOf("longer".getBytes(StandardCharsets.UTF_8), n));
+        recorder.finish(token, HTTPEvent.State.COMPLETED, null, true, true);
+        HTTPEvent event = http.snapshot().events.get(0);
+        EvidenceRestorationTest.check(event);
+        assertEquals(HTTPEvent.BodyState.AVAILABLE, event.requestBody.state);
+        assertTrue(event.requestBody.isProcessed); assertEquals(14, event.requestBody.observedBytes);
+        assertEquals("xy", http.body(event.requestBody.blobId).body.text);
+        assertEquals(HTTPEvent.BodyState.TRUNCATED, event.responseBody.state);
+        assertTrue(event.responseBody.isProcessed); assertEquals(1, event.responseBody.observedBytes);
+        assertEquals("long", http.body(event.responseBody.blobId).body.text);
+        MemoryWebSocketStore sockets = new MemoryWebSocketStore();
+        WebSocketRecorder socket = new WebSocketRecorder(sockets, capture, new WebSocketPrivacyPolicy());
+        WebSocketRecorder.Token connection = socket.begin("wss://example.com", Collections.emptyList(), WebSocketEvent.Source.HOST).token;
+        assertEquals(WebSocketRecorder.Result.INVALID, socket.text(connection, WebSocketEvent.Direction.INCOMING,
+            WebSocketEvent.Outcome.RECEIVED, "x", java.util.UUID.randomUUID(), -1L));
+        socket.text(connection, WebSocketEvent.Direction.INCOMING, WebSocketEvent.Outcome.RECEIVED, "x", java.util.UUID.randomUUID(), 13L);
+        WebSocketEvent.PayloadReference message = sockets.snapshot().events.get(1).payload;
+        assertTrue(message.isProcessed); assertEquals(Long.valueOf(13), message.byteCount);
+    }
+
     @Test public void failedAndOversizedPolicyNeverFallsBackToRawContent() {
         for (DiagnosticTextPolicy policy : new DiagnosticTextPolicy[] {
             input -> { throw new IllegalStateException("fixture"); },

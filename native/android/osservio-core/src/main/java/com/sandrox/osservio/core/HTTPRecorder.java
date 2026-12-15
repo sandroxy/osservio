@@ -45,6 +45,8 @@ public final class HTTPRecorder {
         long observed;
         boolean supportsText;
         boolean hasGap;
+        boolean processed;
+        boolean truncated;
         BodyBuffer(boolean supportsText) { this.supportsText = supportsText; }
     }
     private static final class Exchange {
@@ -107,14 +109,22 @@ public final class HTTPRecorder {
 
     /** Callers must report any rejected chunk as incomplete when finishing that body. */
     public Result observeBody(Token token, Direction direction, long byteCount, BodyBytes copy) {
+        return observeBody(token, direction, byteCount, null, copy);
+    }
+
+    /** For source-processed chunks, supply the original byte count and copy only the processed bytes. */
+    public Result observeBody(Token token, Direction direction, long byteCount, Long processedFromBytes, BodyBytes copy) {
         return update(token, (exchange, now) -> {
             if (direction == null) return Result.INVALID;
             BodyBuffer buffer = direction == Direction.REQUEST ? exchange.request : exchange.response;
             if (direction == Direction.RESPONSE && exchange.event.state != HTTPEvent.State.RECEIVING) { buffer.hasGap = true; return Result.INVALID; }
-            if (byteCount < 0) { buffer.hasGap = true; return Result.INVALID; }
-            buffer.observed = byteCount > Long.MAX_VALUE - buffer.observed ? Long.MAX_VALUE : buffer.observed + byteCount;
+            long original = processedFromBytes == null ? byteCount : processedFromBytes;
+            if (byteCount < 0 || original < 0) { buffer.hasGap = true; return Result.INVALID; }
+            buffer.observed = original > Long.MAX_VALUE - buffer.observed ? Long.MAX_VALUE : buffer.observed + original;
+            buffer.processed |= processedFromBytes != null;
             if (!buffer.supportsText || buffer.hasGap) return Result.RECORDED;
             int requested = (int) Math.min(byteCount, privacy.bodyByteLimit - buffer.bytes.size());
+            buffer.truncated |= requested < byteCount;
             if (requested == 0) return Result.RECORDED;
             try {
                 byte[] bytes = copy.copyPrefix(requested);
@@ -249,13 +259,16 @@ public final class HTTPRecorder {
         if (!complete || buffer.hasGap) return new FinalBody(HTTPEvent.BodyState.INCOMPLETE, buffer.observed, null);
         if (!buffer.supportsText) return new FinalBody(HTTPEvent.BodyState.UNSUPPORTED, buffer.observed, null);
         byte[] bytes = buffer.bytes.toByteArray();
-        boolean truncated = buffer.observed > bytes.length;
+        boolean truncated = buffer.truncated;
+        // Processed output may expand or shrink independently of the original.
+        if (truncated ? buffer.observed == 0 : buffer.observed > 65536)
+            return new FinalBody(HTTPEvent.BodyState.INCOMPLETE, buffer.observed, null);
         int count = truncated ? HTTPPrivacyPolicy.completeUTF8Prefix(bytes, bytes.length) : bytes.length;
         String text = HTTPPrivacyPolicy.decode(bytes, count);
         if (text == null) return new FinalBody(HTTPEvent.BodyState.INVALID_TEXT, buffer.observed, null);
         String processed = DiagnosticTextPolicy.apply(privacy.textPolicy, field, null, text, truncated, privacy.bodyByteLimit);
         if (processed == null) return new FinalBody(HTTPEvent.BodyState.OMITTED, buffer.observed, null);
         return new FinalBody(truncated ? HTTPEvent.BodyState.TRUNCATED : HTTPEvent.BodyState.AVAILABLE,
-            buffer.observed, new HTTPBody(id, processed), !processed.equals(text));
+            buffer.observed, new HTTPBody(id, processed), buffer.processed || !processed.equals(text));
     }
 }

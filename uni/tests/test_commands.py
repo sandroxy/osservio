@@ -32,11 +32,27 @@ class Commands(unittest.TestCase):
 
     def test_compatibility_and_limits(self):
         init = self.frame("init")
+        self.assertFalse(init["appWideDiagnostics"])
+        self.validator.validate(dict(init, appWideDiagnostics=True))
+        self.validator.validate({key: value for key, value in init.items() if key != "appWideDiagnostics"})
         for mode in ("legacy", "uts", "x", "react-native"):
             self.validator.validate(dict(init, mode=mode))
-        for change in ({"v": 1}, {"v": "2"}, {"lease": init["owner"]}, {"mode": "web"}, {"debug": 1},
+        for change in ({"v": 1}, {"v": "2"}, {"appWideDiagnostics": 1}, {"lease": init["owner"]}, {"mode": "web"}, {"debug": 1},
                        {"durationMillis": 86400001}, {"storageKeys": ["x", "x"]}, {"extra": True}):
             self.assertFalse(self.validator.is_valid(dict(init, **change)), change)
+
+    def test_processed_payloads_keep_original_counts_only_for_text(self):
+        for op in ("body", "socketMessage"):
+            frame = self.frame(op, text="x")
+            self.assertEqual(frame["processedFromBytes"], 10)
+            self.validator.validate(dict(frame, processedFromBytes=0))
+            self.validator.validate(dict(frame, processedFromBytes=24576))
+            for invalid in (-1, True, 24577, "13"):
+                self.assertFalse(self.validator.is_valid(dict(frame, processedFromBytes=invalid)))
+        self.assertNotIn("processedFromBytes", self.frame("body", text="{}"))
+        binary = self.frame("socketMessage", bytes=10)
+        self.assertFalse(self.validator.is_valid(dict(binary, processedFromBytes=10)))
+        self.assertNotIn("教材", json.dumps(self.frames, ensure_ascii=False))
 
     def test_extended_evidence(self):
         for frame in (dict(self.frame("init"), bodyByteLimit=0), dict(self.frame("init"), messageByteLimit=65537),

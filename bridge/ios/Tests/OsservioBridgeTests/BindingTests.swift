@@ -9,7 +9,8 @@ final class BindingTests: XCTestCase {
         try XCTUnwrap(JSONSerialization.jsonObject(with: Data(frame.utf8)) as? [String: Any])
     }
 
-    func testLeaseDeadlineAndTransportOwnership() throws {
+    // Start each binding and its first request in one turn before runtime observers start.
+    @MainActor func testLeaseDeadlineAndTransportOwnership() async throws {
         let owner = "13EDCE5A-B847-40B7-BF83-63F376B53494"
         for mode in ["legacy", "uts", "x", "react-native"] {
             let rn = mode == "react-native"
@@ -27,10 +28,33 @@ final class BindingTests: XCTestCase {
                 XCTAssertEqual(reply["code"] as? String, code, "\(mode) \(op)", line: line)
                 return reply
             }
+            func dispose() async throws {
+                try send("dispose", "closing")
+                try send("status", "stale")
+                let previous = lease
+                lease = ""
+                try send("init", "busy", ["mode": mode, "owner": owner, "baseline": true, "debug": true,
+                                          "storageKeys": ["key"], "durationMillis": 1600])
+                lease = previous
+                for _ in 0..<200 {
+                    try await Task.sleep(nanoseconds: 10_000_000)
+                    let input = try command(["v": "1", "op": "dispose", "lease": lease])
+                    let output = rn ? OsservioBinding.exchangeReactNative(input) : OsservioBinding.exchange(input)
+                    let result = try parse(output)["code"] as? String
+                    if result == "closing" || result == "busy" { continue }
+                    XCTAssertEqual(result, "ok")
+                    return
+                }
+                XCTFail("The old owner still holds resources")
+            }
             var config: [String: Any] = ["mode": mode, "owner": owner, "baseline": true, "debug": true,
                                          "storageKeys": ["key"], "durationMillis": 1600]
             try send("init", "invalid", config, wrongPort: true)
             lease = try XCTUnwrap(send("init", "ok", config)["lease"] as? String)
+            try send("diagnostics", "applicationOwnerRequired")
+            try send("metricKit", "applicationOwnerRequired", ["enabled": true])
+            try send("recoverSignals", "applicationOwnerRequired")
+            try send("installSignals", "applicationOwnerRequired")
             let old = lease
             let started = try send("status", "ok")
             let session = try XCTUnwrap(started["session"] as? String)
@@ -38,13 +62,20 @@ final class BindingTests: XCTestCase {
             let request = try send("http", "recorded", ["session": session, "method": "GET",
                 "url": "https://fixture.invalid/pending", "headers": []])
             let token = try XCTUnwrap(request["token"] as? String)
+            try send("body", "invalid", ["session": session, "token": token, "direction": "request",
+                                         "text": "x", "processedFromBytes": 24577])
+            try send("body", "recorded", ["session": session, "token": token, "direction": "request",
+                                          "text": "x", "processedFromBytes": 13])
             try send("dispose", "stale", wrongPort: true)
-            Thread.sleep(forTimeInterval: 0.25)
+            try await Task.sleep(nanoseconds: 250_000_000)
             lease = ""
             let other = "159E4D74-73D8-4C34-AA42-11A3DE3B1757"
             config["owner"] = other
             try send("init", "ownerConflict", config)
             config["owner"] = owner
+            config["appWideDiagnostics"] = true
+            try send("init", "configurationConflict", config)
+            config["appWideDiagnostics"] = false
             config["durationMillis"] = 1601
             try send("init", "configurationConflict", config)
             config["durationMillis"] = 1600
@@ -58,7 +89,7 @@ final class BindingTests: XCTestCase {
             XCTAssertEqual(rebound["session"] as? String, session)
             XCTAssertGreaterThanOrEqual(remaining - left, 190)
             try send("status", "invalid", ["extra": true])
-            Thread.sleep(forTimeInterval: Double(left) / 1000 + 0.05)
+            try await Task.sleep(nanoseconds: UInt64(left + 50) * 1_000_000)
             XCTAssertEqual(try send("status", "ok")["capture"] as? String, "baseline")
             try send("http", "inactive", ["session": session])
             try send("debug", "ok", ["enabled": true])
@@ -67,11 +98,19 @@ final class BindingTests: XCTestCase {
             let socket = try send("socket", "recorded", ["session": current,
                 "url": "wss://fixture.invalid/pending", "headers": []])
             let socketToken = try XCTUnwrap(socket["token"] as? String)
-            try send("dispose", "ok")
-            try send("status", "stale")
-            config["owner"] = other
+            try send("socketMessage", "invalid", ["session": current, "token": socketToken, "direction": "incoming",
+                                                  "bytes": 1, "processedFromBytes": 13])
+            try send("socketMessage", "recorded", ["session": current, "token": socketToken, "direction": "incoming",
+                                                   "text": "x", "processedFromBytes": 13])
+            try await dispose()
             lease = ""
             lease = try XCTUnwrap(send("init", "ok", config)["lease"] as? String)
+            try await dispose()
+            config["owner"] = other
+            config["appWideDiagnostics"] = true
+            lease = ""
+            lease = try XCTUnwrap(send("init", "ok", config)["lease"] as? String)
+            try send("diagnostics", "scheduled")
             let fresh = try XCTUnwrap(send("status", "ok")["session"] as? String)
             XCTAssertNotEqual(fresh, current)
             try send("socketEvent", "stale", ["session": current, "token": socketToken, "kind": "opened"])
@@ -80,8 +119,7 @@ final class BindingTests: XCTestCase {
             lease = active
             try send("dispose", "stale")
             lease = valid
-            try send("dispose", "ok")
-            try send("status", "stale")
+            try await dispose()
         }
     }
 

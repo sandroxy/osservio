@@ -17,7 +17,8 @@ function exchange(input) {
     default: return '{"code":"recorded"}'
   }
 }
-const client = createOsservio(exchange, { mode: 'uts', owner: randomUUID(), storageKeys: ['fixture'] })
+const client = createOsservio(exchange, { mode: 'uts', owner: randomUUID(), storageKeys: ['fixture'],
+  processField: (_, value) => value === '教材🙂' ? 'x' : value })
 client.setBaseline(true)
 client.setDebug(true)
 for (const action of ['show', 'expand', 'collapse', 'hide']) client.presentation(action)
@@ -30,7 +31,7 @@ client.marker('fixture', 'visible')
 client.marker('fixture', 'never transmitted', true, true)
 const request = () => client.http('POST', 'https://fixture.invalid/', { Accept: 'application/json' }).handle
 const http = request()
-client.body(http, 'request', 'body')
+client.body(http, 'request', '教材🙂')
 client.response(http, 503, { 'Content-Type': 'application/json' }, 'https://fixture.invalid/result')
 client.body(http, 'response', '{}')
 client.finish(http, 'completed', true, true, undefined, {
@@ -42,7 +43,7 @@ client.finish(request(), 'cancelled', false, false)
 client.abandon(request())
 const socket = client.socket('wss://fixture.invalid/').handle
 client.socketEvent(socket, 'opened')
-client.socketMessage(socket, 'incoming', 'message')
+client.socketMessage(socket, 'incoming', '教材🙂')
 const sent = client.socketMessage(socket, 'outgoing', new ArrayBuffer(10), 'submitted')
 client.socketResult(socket, sent.messageId, 'sent')
 const failed = client.socketMessage(socket, 'outgoing', 'queued', 'queued')

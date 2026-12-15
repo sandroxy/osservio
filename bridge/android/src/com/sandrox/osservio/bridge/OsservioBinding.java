@@ -24,6 +24,43 @@ public final class OsservioBinding {
     private static final ReentrantLock gate = new ReentrantLock();
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static volatile OsservioBinding active;
+    private static Retirement retired;
+
+    // Guarded by gate. Keep only the last lease and outcome after releasing the stores.
+    private static final class Retirement {
+        final String lease;
+        final boolean reactNative;
+        OsservioBinding binding;
+        int pending;
+        boolean failed, retry;
+
+        Retirement(OsservioBinding binding) {
+            this.binding = binding;
+            lease = binding.lease;
+            reactNative = binding.mode.equals("react-native");
+        }
+        String poll() {
+            if (binding == null) return failed ? "closeFailed" : "ok";
+            if (pending == 0) {
+                pending = 3;
+                retry = false;
+                // A rejected admission can be tried again on the next poll. Close is idempotent.
+                if (!main.post(() -> binding.close(this))) {
+                    pending = 0;
+                    return "busy";
+                }
+            }
+            return "closing";
+        }
+        void completed(Object error) {
+            gate.lock();
+            try {
+                if (error == PersistenceStatus.Error.BUSY || error == IncidentExporter.Error.BUSY) retry = true;
+                else if (error != null) failed = true;
+                if (--pending == 0 && !retry) binding = null;
+            } finally { gate.unlock(); }
+        }
+    }
 
     public static String exchange(Activity activity, String input) {
         return exchange(activity == null ? null : activity.getApplication(), activity, input, false);
@@ -45,6 +82,7 @@ public final class OsservioBinding {
                 require(event.text("lease").isEmpty());
                 event.array("storageKeys");
                 boolean debug = event.flag("debug"), baseline = event.flag("baseline");
+                boolean appWide = event.has("appWideDiagnostics") && event.flag("appWideDiagnostics");
                 int duration = event.number("durationMillis");
                 int bodyLimit = event.has("bodyByteLimit") ? event.number("bodyByteLimit") : 16384;
                 int messageLimit = event.has("messageByteLimit") ? event.number("messageByteLimit") : 4096;
@@ -52,16 +90,21 @@ public final class OsservioBinding {
                 boolean floating = !event.has("floatingMaterial") || event.flag("floatingMaterial");
                 require(bodyLimit > 0 && bodyLimit <= 65536 && messageLimit > 0 && messageLimit <= 65536);
                 require(duration <= 86400000);
+                if (retired != null && retired.binding != null) {
+                    retired.poll();
+                    return reply("busy");
+                }
                 if (active == null) {
                     active = new OsservioBinding(app, owner, mode, event.keys, baseline, debug, duration,
-                        bodyLimit, messageLimit, materials, floating);
+                        bodyLimit, messageLimit, materials, floating, appWide);
+                    retired = null;
                     OsservioBinding instance = active;
                     main.post(instance::start);
                 } else {
                     if (!active.owner.equals(owner)) return reply("ownerConflict");
                     if (!active.mode.equals(mode) || !active.keys.equals(event.keys) || active.duration != duration ||
                         active.bodyLimit != bodyLimit || active.messageLimit != messageLimit ||
-                        active.materials != materials || active.floating != floating)
+                        active.materials != materials || active.floating != floating || active.appWide != appWide)
                         return reply("configurationConflict");
                     active.network.reset();
                     active.reads.cancel();
@@ -70,6 +113,8 @@ public final class OsservioBinding {
                 active.lease = UUID.randomUUID().toString();
                 return reply("ok", "lease", active.lease);
             }
+            if (event.op.equals("dispose") && retired != null && retired.reactNative == reactNative
+                && retired.lease.equals(event.text("lease"))) return reply(retired.poll());
             OsservioBinding instance = active;
             if (instance == null || reactNative != instance.mode.equals("react-native") || !instance.lease.equals(event.text("lease"))) return reply("stale");
             return instance.apply(activity, event);
@@ -84,7 +129,7 @@ public final class OsservioBinding {
     private final String mode;
     private final List<String> keys;
     private final int duration, bodyLimit, messageLimit;
-    private final boolean materials, floating;
+    private final boolean materials, floating, appWide;
     private volatile JSONObject receipt = new JSONObject(Collections.singletonMap("state", "idle"));
     private volatile String lease;
     private final Application app;
@@ -111,7 +156,8 @@ public final class OsservioBinding {
     private InspectorSession inspector;
 
     private OsservioBinding(Application app, UUID owner, String mode, List<String> keys, boolean baseline, boolean debug,
-                        int duration, int bodyLimit, int messageLimit, boolean materials, boolean floating) {
+                        int duration, int bodyLimit, int messageLimit, boolean materials, boolean floating, boolean appWide) {
+        this.appWide = appWide;
         this.bodyLimit = bodyLimit; this.messageLimit = messageLimit; this.materials = materials; this.floating = floating;
         this.app = app; this.owner = owner; this.mode = mode; this.keys = keys; this.duration = duration;
         capture = new CaptureController(baseline, debug, duration == 0 ? null : Long.valueOf(duration), LogClock.SYSTEM);
@@ -180,19 +226,14 @@ public final class OsservioBinding {
                 active = null;
                 reads.cancel(); if (storage != null) storage.close();
                 recovery.close(); provider.close();
-                main.post(() -> {
-                    if (inspector != null) inspector.dispose();
-                    signals.stop(); paths.stop();
-                    history.close(error -> reportClose("breadcrumbs", error));
-                    incidents.close(error -> reportClose("incidents", error));
-                    exporter.close(error -> reportClose("export", error));
-                });
-                return reply("ok");
+                retired = new Retirement(this);
+                return reply(retired.poll());
             case "read": return reads.next();
             case "value": return reads.accept(event);
             case "statistics": return CaptureReport.counters(capture.statistics.snapshot());
             case "metricKit": case "recoverSignals": case "installSignals": return reply("unsupported");
             case "diagnostics":
+                if (!appWide) return reply("applicationOwnerRequired");
                 if (diagnostics.equals("pending")) return reply("busy");
                 diagnostics = "pending";
                 receipt = new JSONObject(Collections.singletonMap("state", "pending"));
@@ -236,7 +277,11 @@ public final class OsservioBinding {
         }
         return network.apply(event);
     }
-    private static void reportClose(String source, Object error) {
-        if (error != null) android.util.Log.w("Osservio", "Close failed: " + source);
+    private void close(Retirement receipt) {
+        if (inspector != null) inspector.dispose();
+        signals.stop(); paths.stop();
+        history.close(receipt::completed);
+        incidents.close(receipt::completed);
+        exporter.close(receipt::completed);
     }
 }

@@ -12,6 +12,7 @@ export interface LogContext {
 export interface ErrorFields { type?: string; domain?: string; code?: string; message?: string; stack?: string }
 export interface Options {
   owner: string
+  appWideDiagnostics?: boolean
   baseline?: boolean
   debug?: boolean
   durationMillis?: number

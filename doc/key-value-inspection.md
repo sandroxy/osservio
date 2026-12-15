@@ -4,8 +4,10 @@ App > Key-value storage lists only domains explicitly registered by the host.
 Core owns the read contract and owner lifetime; Runtime supplies the optional
 `SharedPreferencesKeyValueSource` and `UserDefaultsKeyValueSource` adapters; UI
 consumes Core without opening files or importing Runtime. Nothing is registered
-by default. There is no sandbox discovery, database browser, RN bridge, runtime
-object inspection, mutation tool or change subscription.
+by default. The [Uni](../uni/README-EN.md) and [React Native](../react-native/README.md)
+bridges serve only registered keys through host readers. There is no sandbox
+discovery, database browser, runtime object inspection, mutation tool or change
+subscription.
 
 The host creates a `KeyValueInspection(owner, registrations)` for one account.
 Each registration contains a `Domain` (stable ID, readable name, backend and scope)

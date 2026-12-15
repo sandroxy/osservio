@@ -95,12 +95,12 @@ export class Osservio {
 
   initialize(owner : string, debug : boolean, baseline : boolean, durationMillis : number, keys : string[],
     bodyByteLimit : number = 16384, messageByteLimit : number = 4096, enhancedMaterials : boolean = true,
-    floatingMaterial : boolean | null = null) : UTSJSONObject {
+    floatingMaterial : boolean | null = null, appWideDiagnostics : boolean = false) : UTSJSONObject {
     if (this.lease.length > 0 || owner.length != 36 || keys.length > 32) return { code: 'invalid' }
     for (let i = 0; i < keys.length; i++) {
       if (keys[i].length > 128) return { code: 'tooLarge' }
     }
-    const fields : UTSJSONObject = { mode: 'x', owner, debug, baseline, durationMillis, storageKeys: keys,
+    const fields : UTSJSONObject = { mode: 'x', owner, appWideDiagnostics, debug, baseline, durationMillis, storageKeys: keys,
       bodyByteLimit, messageByteLimit, enhancedMaterials }
     if (floatingMaterial != null) fields['floatingMaterial'] = floatingMaterial
     const result = this.call('init', fields)
@@ -131,7 +131,7 @@ export class Osservio {
   recoverDiagnostics() : UTSJSONObject { return this.call('diagnostics', {}) }
   dispose() : UTSJSONObject {
     const result = this.call('dispose', {})
-    if (result.getString('code') == 'ok' || result.getString('code') == 'stale') {
+    if (result.getString('code') == 'ok' || result.getString('code') == 'stale' || result.getString('code') == 'closeFailed') {
       this.unfinished = []
       this.disposed = true
     }

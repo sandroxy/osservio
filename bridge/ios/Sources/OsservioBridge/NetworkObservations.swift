@@ -51,7 +51,8 @@ final class NetworkObservations {
         switch input.op {
         case "body":
             let data = try Data(input.text("text").utf8)
-            return try reply(http.observeBody(token, direction: input.choice("direction"), byteCount: Int64(data.count)) {
+            return try reply(http.observeBody(token, direction: input.choice("direction"), byteCount: Int64(data.count),
+                                              processedFromBytes: processedFromBytes(input)) {
                 data.prefix($0)
             })
         case "response":
@@ -69,6 +70,12 @@ final class NetworkObservations {
             return reply(result)
         default: throw InputFailure.invalid
         }
+    }
+    private func processedFromBytes(_ input: Command) throws -> Int64? {
+        guard input.has("processedFromBytes") else { return nil }
+        let bytes = try input.number("processedFromBytes")
+        guard input.has("text"), bytes <= 8192 * 3 else { throw InputFailure.invalid }
+        return Int64(bytes)
     }
     private func error(_ input: Command) throws -> (() throws -> NetworkErrorInput?)? {
         let domain = try input.optional("domain"), code = try input.optional("errorCode")
@@ -130,10 +137,11 @@ final class NetworkObservations {
         let outcome: WebSocketMessageOutcome = input.has("outcome") ? try input.choice("outcome") :
             (direction == .incoming ? .received : .submitted)
         guard input.has("bytes") != input.has("text") else { throw InputFailure.invalid }
+        let original = try processedFromBytes(input)
         let id = UUID()
         let result = input.has("bytes")
             ? try socket.binary(token, direction: direction, outcome: outcome, byteCount: Int64(input.number("bytes")), messageID: id)
-            : try socket.text(token, direction: direction, outcome: outcome, value: input.text("text"), messageID: id)
+            : try socket.text(token, direction: direction, outcome: outcome, value: input.text("text"), messageID: id, processedFromBytes: original)
         guard result == .recorded else { return reply(result) }
         if outcome == .submitted || outcome == .queued {
             if pending.count == 128 { pending.removeFirst() }

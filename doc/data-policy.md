@@ -95,7 +95,17 @@ changes a body, its `isProcessed` flag stays with the body reference through
 SQLite and export. Observed byte counts continue to describe the original
 observation; included text byte counts describe the processed copy. No second
 raw copy is retained for later unmasking. Reconfigure by retiring the old owner
-and constructing new recorders; a new policy does not rewrite existing evidence.
+and constructing new recorders. A new policy does not rewrite existing evidence.
+
+When a JS policy changes HTTP body or Socket text, the bridge sends the changed
+text and the original UTF-8 byte count in `processedFromBytes`. This count refers
+to the string seen by JS. Wire encoding and unobserved chunks remain unknown.
+Unchanged strings omit the field. The receiver rejects counts outside 0–24,576
+(the maximum for 8,192 valid UTF-16 units) and counts attached to binary frames.
+Native recorders bound the transferred text and keep its processing flag even
+when the original and retained lengths match. A truncated Socket message keeps
+the existing unknown-length convention. HTTP size combinations that cannot be
+represented by the archive contract are marked incomplete.
 
 ## Account ownership
 
@@ -140,7 +150,14 @@ System crash history is process-wide and can arrive after a restart or logout.
 Do not assign it to the currently logged-in account by time proximity alone.
 Keep recovery in a separately authorized device/app diagnostic namespace unless
 the host has reliable historical ownership evidence. The iOS fatal recorder is
-process-owned; account changes do not install another signal handler.
+process-owned. Account changes do not install another signal handler.
+
+Uni and React Native reject process-wide recovery, MetricKit subscription and
+signal installation by default. A host can authorize these operations by setting
+`appWideDiagnostics` only when binding a dedicated application UUID. That UUID
+must never be assigned to an account. The host owns this mapping and the right
+to open that inspector. Changing the declaration requires closing the binding.
+This does not move, delete or relabel any previously recovered evidence.
 
 ## Copy, snapshots and export
 

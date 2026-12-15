@@ -12,12 +12,12 @@ const failures = ['unknown', 'transport', 'connection', 'timeout', 'tls']
 
 // A field may be omitted by returning null. Never stringify arbitrary runtime objects.
 export function createOsservio(exchange, options) {
-  const { owner, mode, debug = false, baseline = false, durationMillis = 0, storageKeys = [],
+  const { owner, mode, appWideDiagnostics = false, debug = false, baseline = false, durationMillis = 0, storageKeys = [],
     bodyByteLimit = 16384, messageByteLimit = 4096, enhancedMaterials = true, floatingMaterial,
     processField = (_, value) => value } = options
   if (typeof exchange !== 'function' || typeof processField !== 'function' ||
       typeof owner !== 'string' || !id.test(owner) || !modes.includes(mode) ||
-      typeof debug !== 'boolean' || typeof baseline !== 'boolean' ||
+      typeof appWideDiagnostics !== 'boolean' || typeof debug !== 'boolean' || typeof baseline !== 'boolean' ||
       !Number.isInteger(durationMillis) || durationMillis < 0 || durationMillis > 86400000 ||
       ![bodyByteLimit, messageByteLimit].every(v => Number.isInteger(v) && v >= 1 && v <= 65536) ||
       typeof enhancedMaterials !== 'boolean' || (floatingMaterial !== undefined && typeof floatingMaterial !== 'boolean') ||
@@ -64,7 +64,7 @@ export function createOsservio(exchange, options) {
       return result
     } catch { return reject('transportError') }
   }
-  const init = send('init', { owner, mode, debug, baseline, durationMillis, storageKeys: keys,
+  const init = send('init', { owner, mode, appWideDiagnostics, debug, baseline, durationMillis, storageKeys: keys,
     bodyByteLimit, messageByteLimit, enhancedMaterials, floatingMaterial })
   if (init.code !== 'ok' || !id.test(init.lease)) throw new Error('Osservio init: ' + init.code)
   lease = init.lease
@@ -78,6 +78,18 @@ export function createOsservio(exchange, options) {
     if (filtered === null) return undefined
     if (!isText(filtered, max)) throw new TypeError(name)
     return filtered
+  }
+  function payload(name, value) {
+    const text = field(name, value)
+    if (text === undefined) return null
+    if (text === value) return { text }
+    // Input is already bounded and validated. Some runtimes lack TextEncoder.
+    let processedFromBytes = 0
+    for (const scalar of value) {
+      const code = scalar.codePointAt(0)
+      processedFromBytes += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4
+    }
+    return { text, processedFromBytes }
   }
   function headers(input) {
     const result = []
@@ -213,8 +225,8 @@ export function createOsservio(exchange, options) {
     body(handle, direction, data) {
       if (!['request', 'response'].includes(direction)) return reject('invalid')
       return terminal(handle, 'body', () => {
-        const text = field(direction, data)
-        return text === undefined ? null : { direction, text }
+        const body = payload(direction, data)
+        return body && { direction, ...body }
       }, false)
     },
     response(handle, statusCode, inputHeaders, responseURL) {
@@ -253,8 +265,8 @@ export function createOsservio(exchange, options) {
       }
       return terminal(handle, 'socketMessage', () => {
         if (data instanceof ArrayBuffer) return { direction, outcome, bytes: data.byteLength }
-        const text = field('socket.' + direction, data)
-        return text === undefined ? null : { direction, outcome, text }
+        const message = payload('socket.' + direction, data)
+        return message && { direction, outcome, ...message }
       }, false)
     },
     socketResult(handle, messageId, outcome, failure, error) {
@@ -291,7 +303,7 @@ export function createOsservio(exchange, options) {
     },
     dispose() {
       const result = send('dispose')
-      if (result.code === 'ok' || result.code === 'stale') { pending.clear(); unfinished.clear(); closed = true }
+      if (['ok', 'stale', 'closeFailed'].includes(result.code)) { pending.clear(); unfinished.clear(); closed = true }
       return result
     }
   })

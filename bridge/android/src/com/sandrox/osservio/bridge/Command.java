@@ -85,7 +85,7 @@ final class Command {
     }
     private static java.util.List<String> fieldsFor(String operation) {
         switch (operation) {
-            case "init": return java.util.Arrays.asList("mode", "owner", "debug", "baseline", "durationMillis", "storageKeys", "bodyByteLimit", "messageByteLimit", "enhancedMaterials", "floatingMaterial");
+            case "init": return java.util.Arrays.asList("mode", "owner", "appWideDiagnostics", "debug", "baseline", "durationMillis", "storageKeys", "bodyByteLimit", "messageByteLimit", "enhancedMaterials", "floatingMaterial");
             case "debug": case "baseline": case "metricKit": return java.util.Arrays.asList("enabled");
             case "value": return java.util.Arrays.asList("ticket", "kind", "text");
             case "log": return java.util.Arrays.asList("session", "level", "category", "message", "privateText", "type", "stack", "domain", "errorCode", "context", "file", "function", "line", "at", "sequence");
@@ -93,11 +93,11 @@ final class Command {
             case "http": return java.util.Arrays.asList("session", "method", "url", "headers");
             case "socket": return java.util.Arrays.asList("session", "url", "headers");
             case "abandon": return java.util.Arrays.asList("session", "token");
-            case "body": return java.util.Arrays.asList("session", "token", "direction", "text");
+            case "body": return java.util.Arrays.asList("session", "token", "direction", "processedFromBytes", "text");
             case "response": return java.util.Arrays.asList("session", "token", "statusCode", "headers", "responseURL");
             case "finish": return java.util.Arrays.asList("session", "token", "state", "requestComplete", "responseComplete", "failure", "type", "domain", "errorCode", "errorMessage", "phases", "protocolName", "cache", "connectionReused", "limited");
             case "socketEvent": return java.util.Arrays.asList("session", "token", "kind", "closeCode", "statusCode", "headers", "failure", "type", "domain", "errorCode", "errorMessage", "reason");
-            case "socketMessage": return java.util.Arrays.asList("session", "token", "direction", "text", "bytes", "outcome");
+            case "socketMessage": return java.util.Arrays.asList("session", "token", "direction", "processedFromBytes", "text", "bytes", "outcome");
             case "socketResult": return java.util.Arrays.asList("session", "token", "messageId", "outcome", "failure", "type", "domain", "errorCode", "errorMessage");
             case "status": case "statistics": case "diagnostics": case "recoverSignals": case "installSignals": case "show": case "hide": case "expand": case "collapse": case "read": case "dispose": return java.util.Arrays.asList();
             default: throw new IllegalArgumentException();

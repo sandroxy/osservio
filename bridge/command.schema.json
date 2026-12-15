@@ -19,6 +19,7 @@
     "label": { "type": "string", "minLength": 1, "maxLength": 128 },
     "field": { "type": "string", "maxLength": 4096 },
     "text": { "type": "string", "maxLength": 8192 },
+    "processedFromBytes": { "type": "integer", "minimum": 0, "maximum": 24576 },
     "context": {
       "type": "array", "maxItems": 128,
       "items": {
@@ -75,6 +76,7 @@
         "debug": { "type": "boolean" },
         "baseline": { "type": "boolean" },
         "durationMillis": { "type": "integer", "minimum": 0, "maximum": 86400000 },
+        "appWideDiagnostics": { "type": "boolean" },
         "bodyByteLimit": { "type": "integer", "minimum": 1, "maximum": 65536 },
         "messageByteLimit": { "type": "integer", "minimum": 1, "maximum": 65536 },
         "enhancedMaterials": { "type": "boolean" }, "floatingMaterial": { "type": "boolean" },
@@ -148,7 +150,8 @@
       "$ref": "#/$defs/continuation",
       "required": ["direction", "text"],
       "properties": {
-        "op": { "const": "body" }, "direction": { "enum": ["request", "response"] }, "text": { "$ref": "#/$defs/text" }
+        "op": { "const": "body" }, "direction": { "enum": ["request", "response"] }, "text": { "$ref": "#/$defs/text" },
+        "processedFromBytes": { "$ref": "#/$defs/processedFromBytes" }
       }
     },
     {
@@ -231,7 +234,10 @@
       "if": { "properties": { "direction": { "const": "incoming" } } },
       "then": { "properties": { "outcome": { "const": "received" } } },
       "else": { "properties": { "outcome": { "enum": ["submitted", "queued", "sent", "rejected", "failed"] } } },
-      "oneOf": [{ "required": ["text"] }, { "required": ["bytes"] }]
+      "oneOf": [
+        { "required": ["text"], "properties": { "processedFromBytes": { "$ref": "#/$defs/processedFromBytes" } } },
+        { "required": ["bytes"] }
+      ]
     }
   ]
 }

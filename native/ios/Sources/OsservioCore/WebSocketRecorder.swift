@@ -112,10 +112,14 @@ public final class WebSocketRecorder: CaptureSessionObserver, @unchecked Sendabl
         }
     }
 
+    /// processedFromBytes is the original UTF-8 length when the source already changed this text.
     @discardableResult
     public func text(_ token: WebSocketToken, direction: WebSocketDirection, outcome: WebSocketMessageOutcome,
-                     value: String, messageID: UUID = UUID()) -> WebSocketRecordResult {
-        message(token, direction: direction, outcome: outcome, messageID: messageID) { id in
+                     value: String, messageID: UUID = UUID(), processedFromBytes: Int64? = nil) -> WebSocketRecordResult {
+        if let processedFromBytes, !(0...65_536).contains(processedFromBytes) {
+            return captureController.statistics.observe(WebSocketRecordResult.invalid)
+        }
+        return message(token, direction: direction, outcome: outcome, messageID: messageID) { id in
             guard self.privacy.publicMessageText else {
                 return (WebSocketPayloadReference(state: .omitted, blobID: nil, byteCount: nil), nil)
             }
@@ -128,7 +132,8 @@ public final class WebSocketRecorder: CaptureSessionObserver, @unchecked Sendabl
             }
             let payload = WebSocketPayload(id: id, text: processed)
             return (WebSocketPayloadReference(state: bounded.truncated ? .truncated : .available, blobID: id,
-                byteCount: bounded.truncated ? nil : Int64(bounded.text.utf8.count), isProcessed: processed != bounded.text), payload)
+                byteCount: bounded.truncated ? nil : (processedFromBytes ?? Int64(bounded.text.utf8.count)),
+                isProcessed: processedFromBytes != nil || !processed.utf8.elementsEqual(bounded.text.utf8)), payload)
         }
     }
 

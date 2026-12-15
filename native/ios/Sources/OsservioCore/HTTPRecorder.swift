@@ -32,6 +32,8 @@ public final class HTTPRecorder: CaptureSessionObserver, @unchecked Sendable {
         var observed: Int64 = 0
         var supportsText: Bool
         var hasGap = false
+        var processed = false
+        var truncated = false
         init(supportsText: Bool) { self.supportsText = supportsText }
     }
 
@@ -91,18 +93,22 @@ public final class HTTPRecorder: CaptureSessionObserver, @unchecked Sendable {
 
     /// The copy closure receives a bounded prefix size. It must copy from already-observed memory, never read a stream.
     /// Callers must report any rejected chunk as incomplete when finishing the corresponding body.
+    /// Supply processedFromBytes only for source-processed chunks. Copy only their processed bytes.
     @discardableResult
-    public func observeBody(_ token: HTTPExchangeToken, direction: HTTPBodyDirection, byteCount: Int64,
+    public func observeBody(_ token: HTTPExchangeToken, direction: HTTPBodyDirection, byteCount: Int64, processedFromBytes: Int64? = nil,
                             copyPrefix: (Int) throws -> Data) -> HTTPRecordResult {
         update(token) { exchange, _ in
             let buffer = direction == .request ? exchange.request : exchange.response
             guard direction != .response || exchange.event.state == .receiving else {
                 buffer.hasGap = true; return .invalid
             }
-            guard byteCount >= 0 else { buffer.hasGap = true; return .invalid }
-            buffer.observed = byteCount > Int64.max - buffer.observed ? Int64.max : buffer.observed + byteCount
+            let original = processedFromBytes ?? byteCount
+            guard byteCount >= 0, original >= 0 else { buffer.hasGap = true; return .invalid }
+            buffer.observed = original > Int64.max - buffer.observed ? Int64.max : buffer.observed + original
+            buffer.processed = buffer.processed || processedFromBytes != nil
             guard buffer.supportsText, !buffer.hasGap else { return .recorded }
             let requested = Int(min(byteCount, Int64(privacy.bodyByteLimit - buffer.bytes.count)))
+            buffer.truncated = buffer.truncated || requested < byteCount
             guard requested > 0 else { return .recorded }
             do {
                 let bytes = try copyPrefix(requested)
@@ -229,7 +235,9 @@ public final class HTTPRecorder: CaptureSessionObserver, @unchecked Sendable {
         guard privacy.bodyPolicy != .omit else { return omitted(.omitted) }
         guard complete, !buffer.hasGap else { return omitted(.incomplete) }
         guard buffer.supportsText else { return omitted(.unsupported) }
-        let truncated = buffer.observed > buffer.bytes.count
+        let truncated = buffer.truncated
+        // Processed output may expand or shrink independently of the original.
+        guard truncated ? buffer.observed > 0 : buffer.observed <= 65_536 else { return omitted(.incomplete) }
         var bytes = buffer.bytes
         if truncated { bytes = BoundedText.completeUTF8Prefix(bytes) }
         guard let text = String(data: bytes, encoding: .utf8) else { return omitted(.invalidText) }
@@ -238,7 +246,7 @@ public final class HTTPRecorder: CaptureSessionObserver, @unchecked Sendable {
         }
         let body = HTTPBody(id: id, text: processed)
         return (HTTPBodyReference(state: truncated ? .truncated : .available, blobID: id,
-                                 observedBytes: buffer.observed, isProcessed: processed != text), body)
+                                 observedBytes: buffer.observed, isProcessed: buffer.processed || !processed.utf8.elementsEqual(text.utf8)), body)
     }
 
 
