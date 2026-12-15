@@ -47,6 +47,15 @@ final class InspectorNavigationActions: NSObject {
         }
     }
 
+    // An action inside More has no bar button view of its own. Resolve the
+    // current presentation anchor after asynchronous work, not on menu open.
+    func presentationAnchor(for action: UIBarButtonItem) -> UIBarButtonItem? {
+        guard let owner, let navigation = owner.navigationController, !navigation.isNavigationBarHidden,
+              navigation.navigationBar.window != nil, navigation.navigationBar.topItem === owner.navigationItem,
+              items.contains(where: { $0 === action }) else { return nil }
+        return owner.navigationItem.rightBarButtonItems?.first { $0 === action || $0 === more }
+    }
+
     @objc private func openMenu() {
         guard let owner else { return }
         let panel = InspectorActionPanel(title: InspectorLocalization.text("ui_actions"), message: nil)

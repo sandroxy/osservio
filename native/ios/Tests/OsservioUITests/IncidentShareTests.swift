@@ -16,6 +16,24 @@ final class IncidentShareTests: XCTestCase {
     }
 
     @MainActor
+    func testShareAnchorTracksVisibleButtonAndMoreAfterNavigationChanges() throws {
+        let viewer = IncidentSnapshotViewController(snapshot: try IncidentSnapshot.capture(), exporter: ControlledExporter())
+        let window = show(viewer)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let actions = InspectorNavigationActions.state(for: viewer)
+        let share = try XCTUnwrap(viewer.navigationItem.rightBarButtonItems?.first)
+        XCTAssertTrue(actions.presentationAnchor(for: share) === share)
+        viewer.inspectorActions = actions.items + [UIBarButtonItem()]
+        viewer.tableView.contentOffset.y = 80
+        window.layoutIfNeeded()
+        let more = try XCTUnwrap(viewer.navigationItem.rightBarButtonItems?.first)
+        XCTAssertEqual(more.accessibilityIdentifier, "Osservio.MoreActions")
+        XCTAssertTrue(actions.presentationAnchor(for: share) === more)
+        viewer.navigationController?.setNavigationBarHidden(true, animated: false)
+        XCTAssertNil(actions.presentationAnchor(for: share))
+    }
+
+    @MainActor
     func testFailureAndRetryKeepFrozenSnapshotAndBackgroundingRejectsLateSuccess() async throws {
         let exporter = ControlledExporter(), snapshot = try IncidentSnapshot.restore(id: UUID().uuidString, timestampMillis: 123,
             note: nil, environment: nil, breadcrumbs: nil)

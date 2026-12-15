@@ -47,7 +47,13 @@ final class IncidentSharePresentation: NSObject {
         case .success(let file):
             notice(nil)
             let sharing = UIActivityViewController(activityItems: [file.url], applicationActivities: nil)
-            sharing.popoverPresentationController?.barButtonItem = button
+            if let popover = sharing.popoverPresentationController {
+                guard let anchor = InspectorNavigationActions.state(for: owner).presentationAnchor(for: button) else {
+                    notice(RuntimePresentation.text("incident_export_unavailable"))
+                    return
+                }
+                popover.barButtonItem = anchor
+            }
             owner.present(sharing, animated: true)
         case .failure(.cancelled): notice(nil)
         case .failure(let error): notice(RuntimePresentation.text(Self.message(error)))
