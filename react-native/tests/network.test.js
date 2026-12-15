@@ -13,17 +13,17 @@ class Socket extends EventTarget {
 }
 function observe(fetch, options = {}) {
   const frames = []
-  const lease = randomUUID(), session = randomUUID()
+  const lease = randomUUID(), state = { session: randomUUID() }
   const client = createOsservio(raw => {
     const frame = JSON.parse(raw)
     assert.equal(frame.v, '1')
     if (frame.op === 'init') return JSON.stringify({ code: 'ok', lease })
-    if (frame.op === 'status') return JSON.stringify({ code: 'ok', capture: options.debug === false ? 'off' : 'detailed', session })
+    if (frame.op === 'status') return JSON.stringify({ code: 'ok', capture: options.debug === false ? 'off' : 'detailed', session: state.session })
     frames.push(frame)
     return JSON.stringify({ code: 'recorded', token: randomUUID(), messageId: randomUUID() })
   }, { owner: randomUUID(), mode: 'react-native', debug: true, ...options })
   const network = observeNetwork(client, { fetch, WebSocket: Socket })
-  return { client, network, frames, ops: () => frames.map(frame => frame.op) }
+  return { client, network, frames, state, ops: () => frames.map(frame => frame.op) }
 }
 
 test('fetch keeps the original promise, request options, and unread response', async () => {
@@ -146,10 +146,11 @@ test('socket identity, binary length, unconfirmed delivery, rejected sends and c
 test('disposal releases at most 64 active observations without cancelling the host', async () => {
   let resolve
   const task = new Promise(done => { resolve = done })
-  const { network, frames } = observe(() => task)
+  const { network, frames, client } = observe(() => task)
   const socket = network.connectSocket('ws://localhost')
   for (let i = 0; i < 65; i++) assert.equal(network.fetch(url), task)
   assert.equal(frames.length, 64)
+  assert.equal(client.status().lastDrop, 'activeLimit')
   network.dispose()
   network.dispose()
   assert.equal(socket.closeArgs, undefined)
@@ -167,4 +168,32 @@ test('disabled capture does not collect events', async () => {
   network.connectSocket('ws://localhost').emit('open')
   assert.equal(network.trackXHR(new EventTarget(), 'GET', url), undefined)
   assert.deepEqual(frames, [])
+})
+
+test('one observer survives session replacement without closing host sockets or retaining stale XHR watches', async () => {
+  const { network, frames, state, client } = observe(() => Promise.resolve(new Response('ok')))
+  const sockets = []
+  for (let i = 0; i < 8; i++) {
+    for (let j = 0; j < 8; j++) sockets.push(network.connectSocket('ws://localhost'))
+    state.session = randomUUID()
+  }
+  assert.equal(await (await network.fetch(url)).text(), 'ok')
+  assert.equal(frames.filter(f => f.op === 'http').length, 1)
+  assert.equal(frames.at(-1).op, 'finish')
+  const xhr = new EventTarget()
+  const old = network.trackXHR(xhr, 'GET', url)
+  state.session = randomUUID()
+  const current = network.trackXHR(xhr, 'GET', url)
+  old()
+  xhr.dispatchEvent(new Event('abort'))
+  current()
+  for (const socket of sockets) {
+    assert.equal(socket.closeArgs, undefined)
+    socket.emit('message', { data: 'late' })
+    assert.equal(network.send(socket, 'host'), 'host')
+  }
+  assert.equal(frames.at(-1).state, 'cancelled')
+  assert.equal(frames.at(-1).session, state.session)
+  assert.equal(frames.filter(f => f.op === 'abandon' || f.op === 'socketEvent' || f.op === 'socketMessage').length, 0)
+  assert.equal(client.status().dropped, 0)
 })

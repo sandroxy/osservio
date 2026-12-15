@@ -9,6 +9,8 @@ function data(object, key) {
 // Call through this scoped facade. The host keeps its original global functions and tasks.
 export function observeUni(client, host) {
   const sockets = new WeakMap()
+  // Automatic callbacks have no caller to correct a rejected terminal frame.
+  const rejected = result => ['invalid', 'omitted', 'tooLarge'].includes(result?.code)
   let inspectionErrors = 0
   // Keep host calls and user callbacks outside this boundary. Retain no error objects.
   function inspect(read, onError) {
@@ -39,9 +41,8 @@ export function observeUni(client, host) {
         const message = data(response, 'errMsg')
         const cancelled = message === operation + ':fail abort'
         const timeout = message === operation + ':fail timeout'
-        client.finish(handle, cancelled ? 'cancelled' : 'failed', requestComplete, false,
+        return client.finish(handle, cancelled ? 'cancelled' : 'failed', requestComplete, false,
           cancelled ? undefined : timeout ? 'timeout' : 'unknown', { error: typeof message === 'string' ? { message } : undefined })
-        return
       }
       const code = data(response, 'statusCode')
       if (!Number.isInteger(code) || code < 100 || code > 599) return abandon()
@@ -51,11 +52,13 @@ export function observeUni(client, host) {
       const value = operation === 'downloadFile' ? undefined : data(response, 'data')
       const complete = typeof value === 'string' &&
         client.body(handle, 'response', value).code === 'recorded'
-      client.finish(handle, 'completed', requestComplete, complete)
+      return client.finish(handle, 'completed', requestComplete, complete)
     }
     function finish(response, success) {
       if (ended) return
-      inspect(() => record(response, success), abandon)
+      inspect(() => {
+        if (rejected(record(response, success))) abandon()
+      }, abandon)
       ended = true
     }
     const input = inspect(() => {
@@ -109,7 +112,9 @@ export function observeUni(client, host) {
         return task
       }
       const end = (kind, code, details) => {
-        if (sockets.delete(task)) client.socketEvent(handle, kind, code, details)
+        if (!sockets.delete(task)) return
+        const result = client.socketEvent(handle, kind, code, details)
+        if (kind !== 'observationEnded' && rejected(result)) client.socketEvent(handle, 'observationEnded')
       }
       sockets.set(task, handle)
       inspect(() => {

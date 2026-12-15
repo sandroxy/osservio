@@ -32,25 +32,35 @@ function xhrHeaders(text) {
 
 export function observeNetwork(client, host = globalThis) {
   const sockets = new WeakMap()
+  const requests = new WeakMap()
   const active = new Set()
-  let stopped = false, errors = 0
-  const available = () => !stopped && active.size < 64
+  let stopped = false, errors = 0, session
   function inspect(fn) {
     try { return fn() }
     catch { errors = Math.min(2147483647, errors + 1) }
   }
 
+  // The client applies the shared limit after validating the native session.
+  // Retire only our listeners. Stale tokens must never reach a replacement session.
+  function prune(current) {
+    if (session === current) return
+    for (const end of active) end(undefined, true)
+    session = current
+  }
   function track(handle, target) {
+    prune(handle.session)
     const callbacks = []
     function listen(name, fn) {
       const callback = event => { if (active.has(end)) inspect(() => fn(event)) }
       target.addEventListener(name, callback)
       callbacks.push([name, callback])
     }
-    function end(finish) {
+    function end(finish, stale = false) {
       if (!active.delete(end)) return
       for (const [name, callback] of callbacks) inspect(() => target.removeEventListener(name, callback))
       if (handle.kind === 'socket') sockets.delete(target)
+      else if (target) requests.delete(target)
+      if (stale) return
       const result = finish && inspect(finish)
       if (!result || ['invalid', 'omitted', 'tooLarge'].includes(result.code)) {
         inspect(() => handle.kind === 'http' ? client.abandon(handle) : client.socketEvent(handle, 'observationEnded'))
@@ -60,7 +70,7 @@ export function observeNetwork(client, host = globalThis) {
     return { handle, listen, end }
   }
   function begin(input, init) {
-    if (!available() || typeof input !== 'string') return
+    if (stopped || typeof input !== 'string') return
     const method = own(init, 'method') ?? 'GET'
     const body = own(init, 'body')
     const { handle } = client.http(method, input, headers(own(init, 'headers')))
@@ -102,21 +112,23 @@ export function observeNetwork(client, host = globalThis) {
 
   // Call after open() and before send(). The caller retains the request,
   // callbacks and cancellation. Detach explicitly if send() throws.
-  const requests = new WeakMap()
   function trackXHR(xhr, method, url, options = {}) {
-    if (!available() || !xhr || requests.has(xhr)) return
+    if (stopped || !xhr) return
+    if (requests.has(xhr)) {
+      const status = inspect(() => client.status())
+      if (status?.code !== 'ok' || status.session === session) return
+      prune(status.session)
+    }
     const start = inspect(() => begin(url, { method, headers: own(options, 'headers'), body: own(options, 'body') }))
     if (!start) return
     const { handle, requestComplete } = start
     const { listen, end } = track(handle, xhr)
     const stop = () => {
       if (requests.get(xhr) !== stop) return
-      requests.delete(xhr)
       end()
     }
     requests.set(xhr, stop)
     function finish(state, failure) {
-      requests.delete(xhr)
       end(() => {
         let responseComplete = false
         if (state === 'completed') {
@@ -143,7 +155,7 @@ export function observeNetwork(client, host = globalThis) {
   }
   function connectSocket(...args) {
     const socket = new host.WebSocket(...args)
-    if (!available()) return socket
+    if (stopped) return socket
     const handle = inspect(() => client.socket(args[0], own(args[2], 'headers')).handle)
     if (!handle) return socket
     const item = track(handle, socket)

@@ -351,3 +351,35 @@ test('asynchronous storage rejects a stale ticket before policy or value transfe
   await client.serviceStorageAsync(async () => { throw Error('failed') })
   assert.equal(events.at(-1).kind, 'unavailable')
 })
+
+test('automatic Uni callbacks release rejected HTTP and socket terminals while manual callers can correct them', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 10000 })
+  const { events, client } = fixture()
+  const oversized = 'x'.repeat(4097)
+  let callbacks = 0
+  const host = observeUni(client, {
+    request(input) { input.fail({ errMsg: oversized }) },
+    connectSocket() {
+      return {
+        onOpen() {}, onMessage() {},
+        onError(fn) { this.fail = fn },
+        onClose(fn) { this.close = fn }
+      }
+    }
+  })
+  for (let i = 0; i < 65; i++) {
+    if (i % 25 === 0) t.mock.timers.tick(1000)
+    host.request({ url: 'https://example.test', fail(error) { callbacks++; assert.equal(error.errMsg, oversized) } })
+    const task = host.connectSocket({ url: 'wss://example.test' })
+    if (i % 2) task.fail({ errMsg: oversized })
+    task.close({ code: 1000, reason: oversized })
+  }
+  assert.equal(callbacks, 65)
+  assert.equal(events.filter(e => e.op === 'abandon').length, 65)
+  assert.equal(events.filter(e => e.kind === 'observationEnded').length, 65)
+  assert.equal(client.status().dropped, 130)
+  assert.equal(JSON.stringify(events).includes(oversized), false)
+  const request = client.http('GET', 'https://example.test').handle
+  assert.equal(client.finish(request, 'failed', false, false, 'unknown', { error: { message: oversized } }).code, 'invalid')
+  assert.equal(client.finish(request, 'failed', false, false, 'unknown').code, 'recorded')
+})
