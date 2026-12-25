@@ -11,6 +11,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
 from bridge.ios.build import build as swift_bridge
+from scripts.package_notices import write_adapter_notices
 
 ANDROID = ("core", "store", "ui", "runtime", "export")
 
@@ -55,18 +56,17 @@ def android(output):
 
 
 def prepare(output, platform, simulator_arch):
-    version = json.loads((ROOT / "plugin.json").read_text())["version"]
+    spec = json.loads((ROOT / "plugin.json").read_text())
+    version = spec["version"]
     package = json.loads((HERE / "package.json").read_text())
     if version != package["version"] or not package["private"]:
         raise ValueError("Expected a private development module at the SDK version")
     output.mkdir(parents=True, exist_ok=False)
     for file in ("package.json", "index.js", "network.js", "index.d.ts", "app.plugin.js", "OsservioReactNative.podspec"):
         shutil.copy2(HERE / file, output / file)
-    for file in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
-        shutil.copy2(ROOT / file, output / file)
     for folder in ("src", "ios", "android"):
         shutil.copytree(HERE / folder, output / folder, ignore=shutil.ignore_patterns("build", ".gradle", ".cxx", ".DS_Store"))
-    shutil.copytree(ROOT / "licenses", output / "licenses")
+    write_adapter_notices(output, spec)
     shutil.copytree(ROOT / "bridge/js", output / "shared")
     shutil.copytree(ROOT / "bridge/android/src", output / "android/src/main/java", dirs_exist_ok=True)
     if platform in ("android", "both"):

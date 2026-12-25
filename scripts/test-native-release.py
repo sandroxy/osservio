@@ -12,6 +12,41 @@ release = importlib.util.module_from_spec(module)
 module.loader.exec_module(release)
 
 
+class NoticeTests(unittest.TestCase):
+    def setUp(self):
+        self.spec = dict(release.read_json(release.ROOT / 'plugin.json'), version='2.3.4')
+        self.base = 'https://github.com/sandroxy/osservio/blob/2.3.4/'
+
+    def test_only_the_owning_module_links_to_its_embedded_license(self):
+        license_path = 'osservio/epitaph-LICENSE.txt'
+        files = {'LICENSE', 'NOTICE', license_path}
+        runtime = release.package_notices.render(self.spec, files, module='osservio-runtime').decode()
+        self.assertIn('](' + license_path + ')', runtime)
+        self.assertIn('](NOTICE)', runtime)
+        self.assertIn('](' + self.base + 'native/android/vendor/epitaph/README.md)', runtime)
+        core = release.package_notices.render(self.spec, files, module='osservio-core').decode()
+        self.assertIn('](' + self.base + 'native/android/osservio-runtime/src/main/resources/META-INF/'
+                      + license_path + ')', core)
+
+    def test_new_jar_rejects_a_checkout_relative_notice(self):
+        files = {'META-INF/' + name: (release.ROOT / name).read_bytes()
+                 for name in ('LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md')}
+        with self.assertRaisesRegex(ValueError, 'Incorrect third-party notices'):
+            release.package_notices.check_jar(release.zip_bytes(files), 'osservio-core', self.spec)
+
+    def test_source_and_adapter_packages_keep_different_local_files(self):
+        path = 'native/ios/Vendor/PLCrashReporter/LICENSE'
+        source = release.package_notices.render(self.spec, {'LICENSE', 'NOTICE', path}).decode()
+        self.assertIn('](' + path + ')', source)
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            release.package_notices.write_adapter_notices(output, self.spec)
+            notice = (output / 'THIRD_PARTY_NOTICES.md').read_text()
+            self.assertIn('](' + self.base + path + ')', notice)
+            self.assertIn('](licenses/ZIPFoundation-MIT.txt)', notice)
+            self.assertEqual((output / 'NOTICE').read_bytes(), (release.ROOT / 'NOTICE').read_bytes())
+
+
 class NativeReleaseTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()

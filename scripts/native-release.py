@@ -11,6 +11,7 @@ import sys
 import tarfile
 import xml.etree.ElementTree as ET
 import zipfile
+import package_notices
 
 ROOT = Path(__file__).resolve().parents[1]
 SUFFIXES = ('.aar', '.pom', '.module', '-sources.jar', '-javadoc.jar')
@@ -152,6 +153,9 @@ def freeze(manifest, output, state, fingerprint=None):
         raise ValueError('Unsigned inputs cannot declare a signing fingerprint')
     if state == 'candidate' and not record['signed']:
         raise ValueError('Unsigned artifacts are rehearsal-only; no candidate acceptance is allowed')
+    for name, data in maven.items():
+        if name.endswith(('-sources.jar', '-javadoc.jar')):
+            package_notices.check_jar(data, PurePosixPath(name).parts[-3], spec)
     source = source_files(commit)
     repository = maven_repository(maven)
     central = zip_bytes(repository) if record['signed'] else None
@@ -159,8 +163,10 @@ def freeze(manifest, output, state, fingerprint=None):
         print(f'Central bundle: {len(repository)} files, {sum(map(len, repository.values()))} bytes uncompressed, '
               f'{len(central)} bytes ZIP.', file=sys.stderr)
     repository['osservio-artifacts.json'] = manifest.read_bytes()
-    for name in ('LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md'):
+    for name in ('LICENSE', 'NOTICE'):
         repository[name] = (ROOT / name).read_bytes()
+    for files in (source, repository):
+        files[package_notices.NOTICES] = package_notices.render(spec, files)
     artifacts = {
         'native-android-maven-repository': ('osservio-android-maven.zip', zip_bytes(repository)),
         'native-ios-swift-package': ('osservio-swift-package.zip', zip_bytes(source))}

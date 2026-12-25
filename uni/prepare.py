@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from android.build import build as android
 from bridge.ios.build import build as ios, BUNDLES
+from scripts.package_notices import write_adapter_notices
 
 ROOT = Path(__file__).resolve().parent
 PLUGIN = "Sandrox-Osservio"
@@ -47,9 +48,7 @@ def prepare(mode, sdk, classic, output):
     android(android_libs, classic / "android", legacy, "debug")
     arch = "arm64" if mode == "x" or sdk == "iphoneos" else "x86_64"
     ios(frameworks, resources, sdk, arch, legacy, classic / "ios")
-    for name in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
-        shutil.copyfile(ROOT.parent / name, output / name)
-    shutil.copytree(ROOT.parent / "licenses", output / "licenses")
+    write_adapter_notices(output, manifest)
     (output / "package.json").write_text(json.dumps(package, indent=2) + "\n")
     (output / "development.json").write_text(json.dumps({
         "kind": "plugin-source-development", "acceptanceEligible": False, "mode": mode,

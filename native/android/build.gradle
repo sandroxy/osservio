@@ -3,6 +3,25 @@ import groovy.json.JsonSlurper
 plugins { id "com.android.library" version "8.12.3" apply false }
 
 def manifest = new JsonSlurper().parse(file("../../plugin.json"))
+def sourceRoot = file("../..").toPath()
+def releaseFiles = manifest.repository.replaceFirst(/\.git$/, "") + "/blob/${manifest.version}/"
+
+// LICENSE, NOTICE and this module's META-INF resources travel with each JAR.
+// Source records and other modules' licenses belong to the matching release.
+def noticeLinks = { resourceRoot, String line ->
+    line.replaceAll(/\]\((?!#|\w+:)([^)#]+)(#[^)]*)?\)/) { match, path, fragment ->
+        def target = sourceRoot.resolve(path).normalize()
+        if (!target.startsWith(sourceRoot) || !target.toFile().isFile()) {
+            throw new GradleException("Missing third-party notice target: ${path}")
+        }
+        if (path in ["LICENSE", "NOTICE"]) return match
+        def link = target.startsWith(resourceRoot)
+            ? resourceRoot.relativize(target).toString().replace(File.separator, "/")
+            : releaseFiles + path
+        "](${link}${fragment ?: ''})"
+    }
+}
+
 def sourceState = {
     def gitOutput = { List<String> arguments ->
         providers.exec { workingDir rootDir; commandLine(["git"] + arguments) }
@@ -57,11 +76,18 @@ subprojects {
 subprojects {
     afterEvaluate { library ->
         library.apply from: rootProject.file("javadoc.gradle")
+        def resourceRoot = library.file("src/main/resources/META-INF").toPath()
         ["sourceReleaseJar", "releaseJavadocJar"].each { taskName ->
             tasks.named(taskName, Jar) {
-                from([rootProject.file("../../LICENSE"), rootProject.file("../../NOTICE"),
-                      rootProject.file("../../THIRD_PARTY_NOTICES.md")]) { into "META-INF" }
+                inputs.file(rootProject.file("build.gradle")).withPathSensitivity(PathSensitivity.NONE)
+                inputs.property("releaseFiles", releaseFiles)
+                filteringCharset = "UTF-8"
+                from([sourceRoot.resolve("LICENSE"), sourceRoot.resolve("NOTICE")]) { into "META-INF" }
                 from("src/main/resources") { include "META-INF/**" }
+                from(sourceRoot.resolve("THIRD_PARTY_NOTICES.md")) {
+                    into "META-INF"
+                    filter { String line -> noticeLinks(resourceRoot, line) }
+                }
             }
         }
         publishing {

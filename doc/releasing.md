@@ -42,7 +42,14 @@ No packaging command uploads, creates a remote tag, or publishes a release.
 
 The six Java libraries use the JDK 17 standard doclet. Check Gradle resolution
 of both documentation variants and test offline navigation, search, type pages
-and notices when changing the documentation toolchain. Each module contributes
+and notices when changing the documentation toolchain. In each sources and
+Javadoc JAR, `META-INF/THIRD_PARTY_NOTICES.md` links directly to the bundled
+licenses and notices. Files outside the archive link to the matching release
+tag on GitHub. Check those destinations against the source tree before the tag
+is public. The freeze command checks both JARs for each module and resolves
+links separately for the Maven and Swift archives.
+
+Each module contributes
 five signed files (AAR, POM, Gradle metadata, sources and Javadoc), with MD5,
 SHA-1 and SHA-256 checksums on each payload. The signed bundle has 150 files.
 Review the reported file count, uncompressed size and ZIP size against the
