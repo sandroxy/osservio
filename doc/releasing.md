@@ -40,6 +40,14 @@ with repository checksums. It excludes the local source manifest and unrelated
 files. Signing is required by [Maven Central](https://central.sonatype.org/publish/requirements/).
 No packaging command uploads, creates a remote tag, or publishes a release.
 
+The six Java libraries use the JDK 17 standard doclet. Check Gradle resolution
+of both documentation variants and test offline navigation, search, type pages
+and notices when changing the documentation toolchain. Each module contributes
+five signed files (AAR, POM, Gradle metadata, sources and Javadoc), with MD5,
+SHA-1 and SHA-256 checksums on each payload. The signed bundle has 150 files.
+Review the reported file count, uncompressed size and ZIP size against the
+organization's remaining file, size and release allowances in Usage Center.
+
 ## Consume the immutable inputs
 
 The separate integration repository independently registers the

@@ -7,6 +7,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
+import sys
 import tarfile
 import xml.etree.ElementTree as ET
 import zipfile
@@ -126,6 +127,16 @@ def source_files(commit):
     return files
 
 
+def maven_repository(maven):
+    """Compute sidecars from the exact bound payloads, excluding detached signatures."""
+    repository = dict(maven)
+    for name, data in maven.items():
+        if not name.endswith('.asc'):
+            for algorithm in ('md5', 'sha1', 'sha256'):
+                repository[name + '.' + algorithm] = hashlib.new(algorithm, data).hexdigest().encode()
+    return repository
+
+
 def freeze(manifest, output, state, fingerprint=None):
     spec = read_json(ROOT / 'plugin.json')
     policy = read_json(ROOT / 'release-policy.json')
@@ -142,13 +153,11 @@ def freeze(manifest, output, state, fingerprint=None):
     if state == 'candidate' and not record['signed']:
         raise ValueError('Unsigned artifacts are rehearsal-only; no candidate acceptance is allowed')
     source = source_files(commit)
-    # Repository checksums are generated from the bound bytes, never stale Gradle output.
-    repository = dict(maven)
-    for name, data in maven.items():
-        if not name.endswith('.asc'):
-            for algorithm in ('md5', 'sha1', 'sha256'):
-                repository[name + '.' + algorithm] = hashlib.new(algorithm, data).hexdigest().encode()
+    repository = maven_repository(maven)
     central = zip_bytes(repository) if record['signed'] else None
+    if central is not None:
+        print(f'Central bundle: {len(repository)} files, {sum(map(len, repository.values()))} bytes uncompressed, '
+              f'{len(central)} bytes ZIP.', file=sys.stderr)
     repository['osservio-artifacts.json'] = manifest.read_bytes()
     for name in ('LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md'):
         repository[name] = (ROOT / name).read_bytes()

@@ -25,7 +25,7 @@ subprojects {
         namespace = "com.sandrox." + project.name.replace('-', '.')
         compileSdk = manifest.native.android.compileSdk
         defaultConfig { minSdk = manifest.native.android.minimumSdk }
-        publishing { singleVariant("release") { withSourcesJar(); withJavadocJar() } }
+        publishing { singleVariant("release") { withSourcesJar() } }
         compileOptions { sourceCompatibility = JavaVersion.VERSION_11; targetCompatibility = JavaVersion.VERSION_11 }
         lint {
             warningsAsErrors = true
@@ -55,9 +55,9 @@ subprojects {
 // A local Maven repository exercises the actual AAR and transitive metadata.
 // It is a build output, not a remote publication or release-eligibility decision.
 subprojects {
-    afterEvaluate {
-        // Configure documentation archives after AGP has wired their generated inputs.
-        ["sourceReleaseJar", "javaDocReleaseJar"].each { taskName ->
+    afterEvaluate { library ->
+        library.apply from: rootProject.file("javadoc.gradle")
+        ["sourceReleaseJar", "releaseJavadocJar"].each { taskName ->
             tasks.named(taskName, Jar) {
                 from([rootProject.file("../../LICENSE"), rootProject.file("../../NOTICE"),
                       rootProject.file("../../THIRD_PARTY_NOTICES.md")]) { into "META-INF" }

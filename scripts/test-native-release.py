@@ -46,6 +46,18 @@ class NativeReleaseTests(unittest.TestCase):
     def test_complete_input_and_packaged_license(self):
         self.assertEqual(len(self.check()[1]), 5)
 
+    def test_maven_checksums_are_for_payloads_only(self):
+        payloads = self.check()[1]
+        signed = {**payloads, **{name + '.asc': b'signature' for name in payloads}}
+        result = release.maven_repository(signed)
+        self.assertEqual(len(result), 25)
+        self.assertEqual(len(release.maven_repository(payloads)), 20)
+        for name, data in payloads.items():
+            self.assertEqual(result[name + '.sha256'], release.sha(data).encode())
+            self.assertIn(name + '.md5', result)
+            self.assertIn(name + '.sha1', result)
+            self.assertEqual(result[name + '.asc'], signed[name + '.asc'])
+
     def test_dirty_or_other_commit_or_version_is_rejected(self):
         for key, value in [('sourceDirty', True), ('sourceRevision', 'b' * 40), ('version', '2.0.0')]:
             with self.subTest(key=key):
