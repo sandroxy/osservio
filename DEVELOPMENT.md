@@ -306,6 +306,9 @@ separately by `swift test` and Android Export instrumentation.
 
 ## Review and acceptance
 
+For a hosted run, open **Actions → Native checks → Run workflow** and select
+the branch to check. Pushes and pull requests do not start this workflow.
+
 The `Native checks` GitHub Actions workflow runs portable protocol validation,
 Android compilation/lint/JVM and emulator instrumentation tests, and Swift
 package plus iOS simulator tests. Actions are pinned to commit hashes; the
@@ -320,8 +323,8 @@ and keeps synthetic native test reports for seven days. Hosted tests do not
 replace consumer integration, visual review, lowest-supported-OS coverage,
 physical-device performance or fatal-crash acceptance. Opt-in sustained-load
 measurements remain separate so competing jobs cannot be mistaken for useful
-device measurements. A locally validated workflow is not a successful hosted
-run; check its actual result after a push or pull request.
+device measurements. Check the result for the selected commit in Actions
+before reporting a successful hosted run.
 
 For documentation and repository configuration changes, check relative links,
 required translation parity, terminology, whitespace, and ignore rules. Verify
